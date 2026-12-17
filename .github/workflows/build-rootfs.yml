@@ -8,10 +8,8 @@ on:
         description: "build-kernel run id (empty = latest successful)"
         required: false
         default: ""
-  push:
-    tags: ["v*"]
 permissions:
-  contents: write
+  contents: read
   actions: read
 jobs:
   rootfs:
@@ -48,16 +46,147 @@ jobs:
           ls -lh out/kernel
       - name: Build rootfs + boot images
         run: sudo --preserve-env=SSH_PASSWORD_HASH,SSH_PUBLIC_KEY,WIFI_PSK bash scripts/build-rootfs.sh
-      - name: Upload image artifact (split parts)
+      # Image contains WiFi PSK + SSH password hash: artifacts only,
+      # NEVER publish to a public Release. Each 80MiB part is its own
+      # artifact so downloads stay under browser transfer limits.
+      - name: Upload boot + manifest artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: image-op3t
-          path: out/image/
+          name: image-op3t-meta
+          path: |
+            out/image/boot-*.img
+            out/image/combined-boot-*.img
+            out/image/build-manifest.json
+            out/image/sha256sums
+            out/image/dpkg-list.txt
+            out/image/initramfs-contents.txt
           retention-days: 14
           if-no-files-found: error
-      - name: Publish release (tags only)
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+      - name: Upload rootfs part 00
+        if: hashFiles('out/image/rootfs.ext4.zst.part-00') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          files: out/image/*
-          fail_on_unmatched_files: true
+          name: image-op3t-part00
+          path: out/image/rootfs.ext4.zst.part-00
+          retention-days: 14
+          if-no-files-found: error
+      - name: Upload rootfs part 01
+        if: hashFiles('out/image/rootfs.ext4.zst.part-01') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: image-op3t-part01
+          path: out/image/rootfs.ext4.zst.part-01
+          retention-days: 14
+          if-no-files-found: error
+      - name: Upload rootfs part 02
+        if: hashFiles('out/image/rootfs.ext4.zst.part-02') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: image-op3t-part02
+          path: out/image/rootfs.ext4.zst.part-02
+          retention-days: 14
+          if-no-files-found: error
+      - name: Upload rootfs part 03
+        if: hashFiles('out/image/rootfs.ext4.zst.part-03') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: image-op3t-part03
+          path: out/image/rootfs.ext4.zst.part-03
+          retention-days: 14
+          if-no-files-found: error
+      - name: Upload rootfs part 04
+        if: hashFiles('out/image/rootfs.ext4.zst.part-04') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: image-op3t-part04
+          path: out/image/rootfs.ext4.zst.part-04
+          retention-days: 14
+          if-no-files-found: error
+      - name: Upload rootfs part 05
+        if: hashFiles('out/image/rootfs.ext4.zst.part-05') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: image-op3t-part05
+          path: out/image/rootfs.ext4.zst.part-05
+          retention-days: 14
+          if-no-files-found: error
+      - name: Upload rootfs part 06
+        if: hashFiles('out/image/rootfs.ext4.zst.part-06') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: image-op3t-part06
+          path: out/image/rootfs.ext4.zst.part-06
+          retention-days: 14
+          if-no-files-found: error
+      - name: Upload rootfs part 07
+        if: hashFiles('out/image/rootfs.ext4.zst.part-07') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: image-op3t-part07
+          path: out/image/rootfs.ext4.zst.part-07
+          retention-days: 14
+          if-no-files-found: error
+      - name: Upload rootfs part 08
+        if: hashFiles('out/image/rootfs.ext4.zst.part-08') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: image-op3t-part08
+          path: out/image/rootfs.ext4.zst.part-08
+          retention-days: 14
+          if-no-files-found: error
+      - name: Upload rootfs part 09
+        if: hashFiles('out/image/rootfs.ext4.zst.part-09') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: image-op3t-part09
+          path: out/image/rootfs.ext4.zst.part-09
+          retention-days: 14
+          if-no-files-found: error
+      - name: Upload rootfs part 10
+        if: hashFiles('out/image/rootfs.ext4.zst.part-10') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: image-op3t-part10
+          path: out/image/rootfs.ext4.zst.part-10
+          retention-days: 14
+          if-no-files-found: error
+      - name: Upload rootfs part 11
+        if: hashFiles('out/image/rootfs.ext4.zst.part-11') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: image-op3t-part11
+          path: out/image/rootfs.ext4.zst.part-11
+          retention-days: 14
+          if-no-files-found: error
+      - name: Upload rootfs part 12
+        if: hashFiles('out/image/rootfs.ext4.zst.part-12') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: image-op3t-part12
+          path: out/image/rootfs.ext4.zst.part-12
+          retention-days: 14
+          if-no-files-found: error
+      - name: Upload rootfs part 13
+        if: hashFiles('out/image/rootfs.ext4.zst.part-13') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: image-op3t-part13
+          path: out/image/rootfs.ext4.zst.part-13
+          retention-days: 14
+          if-no-files-found: error
+      - name: Upload rootfs part 14
+        if: hashFiles('out/image/rootfs.ext4.zst.part-14') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: image-op3t-part14
+          path: out/image/rootfs.ext4.zst.part-14
+          retention-days: 14
+          if-no-files-found: error
+      - name: Upload rootfs part 15
+        if: hashFiles('out/image/rootfs.ext4.zst.part-15') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: image-op3t-part15
+          path: out/image/rootfs.ext4.zst.part-15
+          retention-days: 14
+          if-no-files-found: error
