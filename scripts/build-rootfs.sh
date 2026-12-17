@@ -85,15 +85,25 @@ id ubuntu >/dev/null 2>&1 || useradd -m -s /bin/bash -G sudo,docker ubuntu
 usermod -p "$SSH_PASSWORD_HASH" ubuntu
 passwd -l root
 echo op3t > /etc/hostname
-# Some packages ship masked by preset/postinst (fake-hwclock on Ubuntu
-# noble is masked out of the box); systemctl enable refuses masked units
-# and, under set -e, kills the build. Unmask each unit before enabling
-# so any preset-masked unit in this list is handled the same way.
+# fake-hwclock on Ubuntu noble has NO fake-hwclock.service unit: the
+# package vendor-masks that name (/usr/lib/systemd/system/
+# fake-hwclock.service -> /dev/null, to suppress the SysV generator for
+# /etc/init.d/fake-hwclock) and ships the real units
+# fake-hwclock-load.service / fake-hwclock-save.service /
+# fake-hwclock-save.timer. "systemctl unmask" cannot help: it only
+# removes mask symlinks under /etc/systemd/system, never vendor units
+# under /usr/lib. Enabling the bare name "fake-hwclock" therefore
+# always fails with "unit ... is masked". Enable the real unit names.
+# Unmask-before-enable is kept for any /etc-masked unit in the list,
+# and is-enabled asserts each enable actually landed.
 for u in ssh NetworkManager docker tailscaled systemd-timesyncd \
-  systemd-resolved fake-hwclock systemd-time-wait-sync fstrim.timer \
+  systemd-resolved fake-hwclock-load.service fake-hwclock-save.service \
+  fake-hwclock-save.timer systemd-time-wait-sync fstrim.timer \
   nftables systemd-oomd; do
   systemctl unmask "$u" 2>/dev/null || true
   systemctl enable "$u"
+  systemctl is-enabled "$u" >/dev/null || {
+    echo "ERROR: $u not enabled after systemctl enable" >&2; exit 1; }
 done
 # Baseband experiment packages: installed but masked (default disabled).
 for u in rmtfs.service tqftpserv.service pd-mapper.service qrtr-ns.service; do
@@ -134,6 +144,8 @@ for u in op3t-usb-gadget.service op3t-battery-guard.service \
   serial-getty@ttyGS0.service; do
   chroot "$ROOTFS" systemctl unmask "$u" 2>/dev/null || true
   chroot "$ROOTFS" systemctl enable "$u"
+  chroot "$ROOTFS" systemctl is-enabled "$u" >/dev/null || {
+    echo "ERROR: $u not enabled after systemctl enable" >&2; exit 1; }
 done
 # No baked identity: host keys + machine-id generated on first boot.
 rm -f "$ROOTFS"/etc/ssh/ssh_host_*
