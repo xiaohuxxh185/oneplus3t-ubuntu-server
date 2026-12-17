@@ -1,7 +1,7 @@
 # 刷机步骤（定稿，未实机验证）
 
 > 前置：能传数据的数据线、能跑 fastboot/adb 的电脑、TWRP recovery 镜像、
-> 已下载并校验 sha256 的 combined-boot-*.img 与 rootfs.ext4.zst 分卷。
+> 已下载并校验 sha256 的 combined-boot-*.img 与 rootfs.ext4.zst 完整文件。
 > 面板变体 s6e3fa3/s6e3fa5 未确认前，两个面板的 boot 镜像都备好；
 > 每面板有 display-off（默认，无头）与 display-on（回退）两变体，
 > 先刷 display-off，GPU renderD128 不出现再刷 display-on。
@@ -40,7 +40,6 @@ TWRP 分区之后不再动，它是刷机/救砖的 adb 通道。
 在 3T 上是 no-op 假成功，不要用。TWRP 内 dd：
 
 ```
-cat rootfs.ext4.zst.part-* > rootfs.ext4.zst
 sha256sum -c sha256sums
 zstd -d rootfs.ext4.zst
 adb push rootfs.ext4 /tmp/r.img

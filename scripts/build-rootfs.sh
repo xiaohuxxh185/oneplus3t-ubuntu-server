@@ -6,7 +6,7 @@
 #          env SSH_PUBLIC_KEY (optional public key for user ubuntu)
 #          env WIFI_PSK (WPA-PSK for WIFI_SSID from GitHub Secret,
 #          required; first boot must auto-connect, no computer handy)
-# Outputs: out/image/{combined-boot-*.img,rootfs.ext4.zst.part-*,
+# Outputs: out/image/{combined-boot-*.img,rootfs.ext4.zst,
 #          build-manifest.json,sha256sums}
 # Must run as root (chroot). Native arm64 host.
 set -euo pipefail
@@ -401,9 +401,7 @@ debugfs -R "ls /" "$IMG" 2>/dev/null | grep -q etc || {
   echo "ERROR: rootfs image looks empty" >&2; exit 1; }
 e2fsck -fn "$IMG" >/dev/null || { echo "ERROR: e2fsck failed on rootfs image" >&2; exit 1; }
 
-zstd -T0 -19 --rm -o "$WORK/rootfs.ext4.zst" "$IMG"
-split -b "${IMAGE_SPLIT_MIB}M" -d -a 2 "$WORK/rootfs.ext4.zst" "$OUT/rootfs.ext4.zst.part-"
-rm -f "$WORK/rootfs.ext4.zst"
+zstd -T0 -19 --rm -o "$OUT/rootfs.ext4.zst" "$IMG"
 
 python3 - "$OUT" "$KERNEL_COMMIT" "$KREL" "$BUILD_ID" <<'PYEOF'
 import hashlib, json, pathlib, sys
