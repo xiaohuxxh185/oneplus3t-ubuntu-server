@@ -1,0 +1,6 @@
+work/
+out/
+*.img
+*.zst
+*.part-*
+__pycache__/
