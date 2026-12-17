@@ -72,7 +72,7 @@ rm -rf "$ROOTFS"
 # oomd->same-name packages, fake-hwclock-*->fake-hwclock,
 # systemd-time-wait-sync->systemd, fstrim.timer->util-linux (required,
 # in minbase), nftables->nftables.
-PKGS="apt,apt-utils,systemd,systemd-sysv,systemd-resolved,systemd-timesyncd,systemd-oomd,systemd-zram-generator,udev,dbus,openssh-server,network-manager,wpasupplicant,wireless-regdb,iw,iproute2,iputils-ping,curl,ca-certificates,gnupg,sudo,locales,tzdata,kmod,initramfs-tools,busybox-static,e2fsprogs,nftables,iptables,apparmor,fake-hwclock,unattended-upgrades,logrotate,python3,mtools,zstd,linux-firmware-qualcomm-wireless,linux-firmware-qualcomm-graphics,libgl1-mesa-dri,libegl-mesa0,libegl1,libgles2,libgbm1,mesa-utils,ffmpeg,v4l-utils,gstreamer1.0-tools,gstreamer1.0-plugins-good,qrtr-tools,libqrtr1,rmtfs,tqftpserv,protection-domain-mapper,pciutils,usbutils"
+PKGS="apt,apt-utils,systemd,systemd-sysv,systemd-resolved,systemd-timesyncd,systemd-oomd,systemd-zram-generator,udev,dbus,openssh-server,network-manager,avahi-daemon,libnss-mdns,wpasupplicant,wireless-regdb,iw,iproute2,iputils-ping,curl,ca-certificates,gnupg,sudo,locales,tzdata,kmod,initramfs-tools,busybox-static,e2fsprogs,nftables,iptables,apparmor,fake-hwclock,unattended-upgrades,logrotate,python3,mtools,zstd,linux-firmware-qualcomm-wireless,linux-firmware-qualcomm-graphics,libgl1-mesa-dri,libegl-mesa0,libegl1,libgles2,libgbm1,mesa-utils,ffmpeg,v4l-utils,gstreamer1.0-tools,gstreamer1.0-plugins-good,qrtr-tools,libqrtr1,rmtfs,tqftpserv,protection-domain-mapper,pciutils,usbutils"
 mmdebstrap \
   --architectures=arm64 \
   --variant=minbase \
@@ -126,7 +126,7 @@ grep -q op3t /etc/hosts 2>/dev/null || echo "127.0.1.1 op3t" >> /etc/hosts
 # always fails with "unit ... is masked". Enable the real unit names.
 # Unmask-before-enable is kept for any /etc-masked unit in the list,
 # and is-enabled asserts each enable actually landed.
-for u in ssh NetworkManager docker tailscaled systemd-timesyncd \
+for u in ssh NetworkManager avahi-daemon docker tailscaled systemd-timesyncd \
   systemd-resolved fake-hwclock-load.service fake-hwclock-save.service \
   fake-hwclock-save.timer systemd-time-wait-sync fstrim.timer \
   nftables systemd-oomd apparmor logrotate.timer apt-daily.timer \
@@ -184,6 +184,7 @@ uuid={uid}
 type=wifi
 autoconnect=true
 autoconnect-priority={prio}
+autoconnect-retries=0
 
 [wifi]
 mode=infrastructure
@@ -195,6 +196,8 @@ psk={psk}
 
 [ipv4]
 method=auto
+dhcp-send-hostname=true
+dhcp-hostname=op3t
 
 [ipv6]
 method=auto
@@ -214,6 +217,10 @@ grep -q '^autoconnect=true' "$WIFI_KEYFILE" || {
   echo "ERROR: WiFi keyfile autoconnect not true" >&2; exit 1; }
 grep -q "^autoconnect-priority=$WIFI_AUTOCONNECT_PRIORITY\$" "$WIFI_KEYFILE" || {
   echo "ERROR: WiFi keyfile priority mismatch" >&2; exit 1; }
+grep -q '^autoconnect-retries=0' "$WIFI_KEYFILE" || {
+  echo "ERROR: WiFi keyfile autoconnect-retries not 0 (infinite)" >&2; exit 1; }
+grep -q '^dhcp-hostname=op3t' "$WIFI_KEYFILE" || {
+  echo "ERROR: WiFi keyfile DHCP hostname not op3t" >&2; exit 1; }
 grep -q '^psk=.' "$WIFI_KEYFILE" || {
   echo "ERROR: WiFi keyfile PSK missing" >&2; exit 1; }
 echo "WiFi keyfile generated for SSID $WIFI_SSID (autoconnect, priority $WIFI_AUTOCONNECT_PRIORITY)"
@@ -273,6 +280,15 @@ rm -f "$ROOTFS"/etc/ssh/ssh_host_*
 if ls "$ROOTFS"/etc/ssh/ssh_host_* >/dev/null 2>&1; then
   echo "ERROR: temporary SSH host key not cleaned" >&2; exit 1; fi
 echo "SSH auto-start assertions OK (enabled, hostkeys drop-in, sshd -t)"
+# Discovery chain: user controls solely via same-WiFi SSH, must not guess
+# IP. hostname op3t + DHCP hostname + avahi mDNS (op3t.local).
+[ "$(cat "$ROOTFS/etc/hostname")" = "op3t" ] || {
+  echo "ERROR: hostname is not op3t" >&2; exit 1; }
+chroot "$ROOTFS" systemctl is-enabled avahi-daemon >/dev/null || {
+  echo "ERROR: avahi-daemon not enabled (op3t.local discovery)" >&2; exit 1; }
+grep -q '^wifi.powersave=2' "$ROOTFS/etc/NetworkManager/conf.d/20-op3t-wifi.conf" || {
+  echo "ERROR: WiFi powersave not disabled" >&2; exit 1; }
+echo "Discovery assertions OK (hostname op3t, avahi op3t.local, powersave off)"
 chroot "$ROOTFS" dpkg -l > "$OUT/dpkg-list.txt" || true
 
 # --- 6. initramfs (slim: MODULES=list) ---
