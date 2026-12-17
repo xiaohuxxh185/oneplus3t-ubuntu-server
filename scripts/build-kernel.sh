@@ -3,7 +3,7 @@
 # Output: out/kernel/{Image.gz,*.dtb,modules.tar.zst,config,
 #         kernel-release.txt,kernel-commit.txt,build-manifest.json,sha256sums}
 set -euo pipefail
-trap 'echo "::error::build-kernel failed at line $LINENO: $BASH_COMMAND"' ERR
+trap 'echo "::error file=scripts/build-kernel.sh,line=$LINENO,title=build-kernel failed::$BASH_COMMAND"' ERR
 cd "$(dirname "$0")/.."
 REPO="$PWD"
 # shellcheck disable=SC1091
@@ -96,8 +96,26 @@ MAKE_RC=$?
 set -e
 tail -50 "$WORK/build.log"
 if [ "$MAKE_RC" -ne 0 ]; then
-  echo "::error::make failed rc=$MAKE_RC"
-  tail -20 "$WORK/build.log" | while IFS= read -r l; do echo "::error::$l"; done
+  # Surface the exact compiler errors: annotations with file/line/title
+  # (plain ::error:: did not appear in the annotations API on run #4)
+  # plus the job summary, which renders on the run page.
+  grep -nE 'error:|Error [0-9]|undefined reference|No such file' "$WORK/build.log" \
+    | head -30 > "$WORK/errors.txt" || true
+  [ -s "$WORK/errors.txt" ] || tail -30 "$WORK/build.log" > "$WORK/errors.txt"
+  echo "::error file=scripts/build-kernel.sh,line=1,title=make failed rc=$MAKE_RC::see following annotations"
+  while IFS= read -r l; do
+    echo "::error file=scripts/build-kernel.sh,line=1,title=compiler error::$l"
+  done < "$WORK/errors.txt"
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    {
+      echo "## make failed rc=$MAKE_RC"
+      echo '```'
+      cat "$WORK/errors.txt"
+      echo '--- tail ---'
+      tail -30 "$WORK/build.log"
+      echo '```'
+    } >> "$GITHUB_STEP_SUMMARY"
+  fi
   exit "$MAKE_RC"
 fi
 
