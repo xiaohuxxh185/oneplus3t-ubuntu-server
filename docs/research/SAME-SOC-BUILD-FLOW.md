@@ -11,7 +11,7 @@
 | 小米5sPlus natrium | 有 | archived | 共享包 | 未明 | 未明 | charger 已更新 | 未明 | 未明 | 归档 |
 | 小米 Note2 scorpio | 有 | testing 线 | 共享包 | 同 gemini 级 | 同级 | 同级 | 同级 | Broken | 共享包主力之一 |
 | 一加3/3T | 有 | archived | 个人 6.12.95 实测 | 需 board-2 自制 | gadget Works | 限流可控 | freedreno | 放弃 | arttttt 个人维护 |
-| 索尼 XZ kagura | 有 | not booting | 名义主线 | 靠 PCI ID 匹配 | FUSB301 | PMI8996 | zap 路径缺 | 无 | 停滞 |
+| 索尼 XZ kagura | 有 | not booting，无 pmaports 包 | 名义主线 | Broadcom brcmfmac，非 ath10k | FUSB301 | PMI8996 | zap 路径缺 | 无 | 停滞 |
 | 索尼 XP dora | 有 | 共享包成员 | 共享包 | 未明 | 同 tone | PMI8996 | 同级 | 无 | 低活跃 |
 | Pixel sailfish/marlin | 无 | not booting | 个人 ACK 6.18 | 双频通（实验树） | ADB/MTP 通 | SMB1351 并联不支持 | FD530 GLES | 不通 | 2026-11 个人实验 |
 | LG G5 h850 | 无 | 无页 | 下游 4.4 LOS | — | — | 可拆电池 | — | — | LOS 22.2 活跃 |
@@ -54,3 +54,10 @@ lk2nd 上游 msm8996 支持 9 台：LG G5/V20、一加3/3T、小米5/5s/5sPlus/N
 - https://hackernoon.com/how-i-turned-a-oneplus-3t-into-a-postmarketos-home-server
 - https://blog.ponder.work/2026/11/02/postmarketos-on-xiaomi-mi5/
 - https://pkgs.nura.eco/package/v25.06/postmarketos/aarch64/device-oneplus-oneplus3t-nonfree-firmware
+
+## 五、三路深挖补充（2026-12-17）
+
+- pmaports：capricorn、kagura、dora 无已合入 device 包；zl1 是 downstream 3.18.140 例外；经典 pmaports 不依赖 lk2nd，lk2nd 是后来上游新增。已实测 boot 参数 base 0x80000000、pagesize 4096、append_dtb（一加3）。
+- kagura WiFi 是 Broadcom brcmfmac PCIe，与 ath10k 路线完全不同，无 board-2 概念。
+- 个人树：gemini 原生 LK 直启 boot v0、ramdisk +64MiB、boot-only 更新；Pixel ACK 6.18.66 + Android 17 GSI，非 Linux rootfs；Tab S3 固件提取清单最完整（a530_zap/venus/slpi/adsp + bdwlan30→board.bin + sns.reg，国家码工具），但 cpuidle 只有 WFI+cpu-sleep-0、高负载硬复位 issue 未闭环。
+- 共同短板：四项目无一给出 cpuidle+thermal+待机电流+高负载防复位闭环；我们 arttttt cluster-idle 分支仍是唯一深睡实测。
