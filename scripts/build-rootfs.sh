@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Build Ubuntu 24.04 arm64 rootfs image + boot images for OnePlus 3T.
 # Inputs:  out/kernel/ (from build-kernel.sh or downloaded artifact)
-#          env SSH_PUBLIC_KEY (public key only, injected for user ubuntu;
-#          required -- an image without first-login key is a brick)
+#          env SSH_PASSWORD_HASH (sha512crypt hash from GitHub Secret,
+#          required; plaintext never enters repo or logs)
+#          env SSH_PUBLIC_KEY (optional public key for user ubuntu)
 # Outputs: out/image/{combined-boot-*.img,rootfs.ext4.zst.part-*,
 #          build-manifest.json,sha256sums}
 # Must run as root (chroot). Native arm64 host.
@@ -13,9 +14,12 @@ source config/build.env
 
 [ "$(id -u)" -eq 0 ] || { echo "must run as root" >&2; exit 1; }
 [ "$(uname -m)" = "aarch64" ] || { echo "must run on arm64 (native runner)" >&2; exit 1; }
-[ -n "${SSH_PUBLIC_KEY:-}" ] || {
-  echo "ERROR: SSH_PUBLIC_KEY empty; refusing to build an image with no first-login key" >&2
-  echo "Set the SSH_PUBLIC_KEY repository variable (public key only)." >&2; exit 1; }
+[ -n "${SSH_PASSWORD_HASH:-}" ] || {
+  echo "ERROR: SSH_PASSWORD_HASH empty; refusing to build an image with no first-login password" >&2
+  echo "Set the SSH_PASSWORD_HASH repository secret (sha512crypt hash only)." >&2; exit 1; }
+case "$SSH_PASSWORD_HASH" in '$6$'*) ;; *)
+  echo "ERROR: SSH_PASSWORD_HASH is not a sha512crypt hash" >&2; exit 1 ;; esac
+export SSH_PASSWORD_HASH
 
 KDIR="$PWD/out/kernel"
 OUT="$PWD/out/image"
@@ -69,7 +73,7 @@ apt-get install -y --no-install-recommends docker.io docker-compose-v2 tailscale
 apt-get clean
 rm -rf /var/lib/apt/lists/*
 id ubuntu >/dev/null 2>&1 || useradd -m -s /bin/bash -G sudo,docker ubuntu
-passwd -l ubuntu
+usermod -p "$SSH_PASSWORD_HASH" ubuntu
 passwd -l root
 echo op3t > /etc/hostname
 systemctl enable ssh NetworkManager docker tailscaled systemd-timesyncd \
@@ -89,12 +93,18 @@ for u in sleep.target suspend.target hibernate.target hybrid-sleep.target; do
   ln -sf /dev/null "$ROOTFS/etc/systemd/system/$u"
 done
 chmod +x "$ROOTFS"/usr/local/sbin/* "$ROOTFS"/usr/local/libexec/* 2>/dev/null || true
-install -d -m 0700 -o 1000 -g 1000 "$ROOTFS/home/$USERNAME_DEFAULT/.ssh"
-printf '%s\n' "$SSH_PUBLIC_KEY" > "$ROOTFS/home/$USERNAME_DEFAULT/.ssh/authorized_keys"
-chmod 0600 "$ROOTFS/home/$USERNAME_DEFAULT/.ssh/authorized_keys"
-chown 1000:1000 "$ROOTFS/home/$USERNAME_DEFAULT/.ssh/authorized_keys"
-[ -s "$ROOTFS/home/$USERNAME_DEFAULT/.ssh/authorized_keys" ] || {
-  echo "ERROR: authorized_keys injection failed" >&2; exit 1; }
+if [ -n "${SSH_PUBLIC_KEY:-}" ]; then
+  install -d -m 0700 -o 1000 -g 1000 "$ROOTFS/home/$USERNAME_DEFAULT/.ssh"
+  printf '%s\n' "$SSH_PUBLIC_KEY" > "$ROOTFS/home/$USERNAME_DEFAULT/.ssh/authorized_keys"
+  chmod 0600 "$ROOTFS/home/$USERNAME_DEFAULT/.ssh/authorized_keys"
+  chown 1000:1000 "$ROOTFS/home/$USERNAME_DEFAULT/.ssh/authorized_keys"
+  [ -s "$ROOTFS/home/$USERNAME_DEFAULT/.ssh/authorized_keys" ] || {
+    echo "ERROR: authorized_keys injection failed" >&2; exit 1; }
+fi
+grep -q '^PasswordAuthentication yes' "$ROOTFS/etc/ssh/sshd_config.d/10-op3t.conf" || {
+  echo "ERROR: password authentication not enabled in overlay" >&2; exit 1; }
+grep -q '^ubuntu:\$6\$' "$ROOTFS/etc/shadow" || {
+  echo "ERROR: ubuntu password hash not set in shadow" >&2; exit 1; }
 
 # --- 4. kernel modules + standard firmware ---
 tar --zstd -xf "$KDIR/modules.tar.zst" -C "$ROOTFS"
