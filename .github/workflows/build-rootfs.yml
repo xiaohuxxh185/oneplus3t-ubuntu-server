@@ -21,6 +21,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       # sha512crypt hash from repo secret; plaintext never enters repo/logs.
       SSH_PASSWORD_HASH: ${{ secrets.SSH_PASSWORD_HASH }}
+      # WPA-PSK for first-boot WiFi auto-connect; never in repo/logs.
+      WIFI_PSK: ${{ secrets.WIFI_PSK }}
       # Optional public key.
       SSH_PUBLIC_KEY: ${{ vars.SSH_PUBLIC_KEY }}
     steps:
@@ -45,7 +47,7 @@ jobs:
           gh run download "$run_id" --name kernel-op3t --dir out/kernel
           ls -lh out/kernel
       - name: Build rootfs + boot images
-        run: sudo --preserve-env=SSH_PASSWORD_HASH,SSH_PUBLIC_KEY bash scripts/build-rootfs.sh
+        run: sudo --preserve-env=SSH_PASSWORD_HASH,SSH_PUBLIC_KEY,WIFI_PSK bash scripts/build-rootfs.sh
       - name: Upload image artifact (split parts)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
