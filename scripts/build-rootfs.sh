@@ -51,7 +51,7 @@ rm -rf "$ROOTFS"
 # oomd->same-name packages, fake-hwclock-*->fake-hwclock,
 # systemd-time-wait-sync->systemd, fstrim.timer->util-linux (required,
 # in minbase), nftables->nftables.
-PKGS="apt,apt-utils,systemd,systemd-sysv,systemd-resolved,systemd-timesyncd,systemd-oomd,systemd-zram-generator,udev,dbus,openssh-server,network-manager,wpasupplicant,wireless-regdb,iw,iproute2,iputils-ping,curl,ca-certificates,gnupg,sudo,locales,tzdata,kmod,initramfs-tools,e2fsprogs,nftables,iptables,apparmor,fake-hwclock,unattended-upgrades,python3,mtools,zstd,linux-firmware-qualcomm-wireless,linux-firmware-qualcomm-graphics,libgl1-mesa-dri,libegl-mesa0,libegl1,libgles2,libgbm1,mesa-utils,ffmpeg,v4l-utils,gstreamer1.0-tools,gstreamer1.0-plugins-good,qrtr-tools,libqrtr1,rmtfs,tqftpserv,protection-domain-mapper,pciutils,usbutils"
+PKGS="apt,apt-utils,systemd,systemd-sysv,systemd-resolved,systemd-timesyncd,systemd-oomd,systemd-zram-generator,udev,dbus,openssh-server,network-manager,wpasupplicant,wireless-regdb,iw,iproute2,iputils-ping,curl,ca-certificates,gnupg,sudo,locales,tzdata,kmod,initramfs-tools,e2fsprogs,nftables,iptables,apparmor,fake-hwclock,unattended-upgrades,logrotate,python3,mtools,zstd,linux-firmware-qualcomm-wireless,linux-firmware-qualcomm-graphics,libgl1-mesa-dri,libegl-mesa0,libegl1,libgles2,libgbm1,mesa-utils,ffmpeg,v4l-utils,gstreamer1.0-tools,gstreamer1.0-plugins-good,qrtr-tools,libqrtr1,rmtfs,tqftpserv,protection-domain-mapper,pciutils,usbutils"
 mmdebstrap \
   --architectures=arm64 \
   --variant=minbase \
@@ -93,6 +93,7 @@ id ubuntu >/dev/null 2>&1 || useradd -m -s /bin/bash -G sudo,docker ubuntu
 usermod -p "$SSH_PASSWORD_HASH" ubuntu
 passwd -l root
 echo op3t > /etc/hostname
+grep -q op3t /etc/hosts 2>/dev/null || echo "127.0.1.1 op3t" >> /etc/hosts
 # fake-hwclock on Ubuntu noble has NO fake-hwclock.service unit: the
 # package vendor-masks that name (/usr/lib/systemd/system/
 # fake-hwclock.service -> /dev/null, to suppress the SysV generator for
@@ -107,7 +108,8 @@ echo op3t > /etc/hostname
 for u in ssh NetworkManager docker tailscaled systemd-timesyncd \
   systemd-resolved fake-hwclock-load.service fake-hwclock-save.service \
   fake-hwclock-save.timer systemd-time-wait-sync fstrim.timer \
-  nftables systemd-oomd; do
+  nftables systemd-oomd apparmor logrotate.timer apt-daily.timer \
+  apt-daily-upgrade.timer; do
   systemctl unmask "$u" 2>/dev/null || true
   systemctl enable "$u"
   systemctl is-enabled "$u" >/dev/null || {
@@ -158,7 +160,7 @@ done
 # No baked identity: host keys + machine-id generated on first boot.
 rm -f "$ROOTFS"/etc/ssh/ssh_host_*
 : > "$ROOTFS/etc/machine-id"
-rm -f "$ROOTFS/var/lib/dbus/machine-id"
+ln -sf /etc/machine-id "$ROOTFS/var/lib/dbus/machine-id"
 ln -sf /run/systemd/resolve/stub-resolv.conf "$ROOTFS/etc/resolv.conf"
 echo "$BUILD_ID" > "$ROOTFS/etc/op3t-build-id"
 # Assertions: no host key, empty machine-id, runtime sources = TUNA ports.
@@ -185,7 +187,7 @@ EOF
 cat > "$ROOTFS/etc/initramfs-tools/modules" <<'EOF'
 ext4
 ufs_qcom
-phy_qcom_ufs
+phy_qcom_qmp_ufs
 dwc3
 dwc3_qcom
 phy_qcom_qusb2
@@ -254,6 +256,10 @@ done
 
 # --- 8. ext4 rootfs image (single fs on userdata, block 4096) ---
 IMG="$WORK/rootfs.ext4"
+ROOTFS_BYTES="$(du -sb "$ROOTFS" | cut -f1)"
+echo "rootfs content: $ROOTFS_BYTES bytes (image ${ROOTFS_SIZE_MIB}MiB)"
+[ "$ROOTFS_BYTES" -lt $((ROOTFS_SIZE_MIB * 1024 * 1024 * 9 / 10)) ] || {
+  echo "ERROR: rootfs content too large for ${ROOTFS_SIZE_MIB}MiB image" >&2; exit 1; }
 rm -f "$IMG"
 truncate -s "${ROOTFS_SIZE_MIB}M" "$IMG"
 mke2fs -t ext4 -b "$ROOTFS_BLOCK_SIZE" -L ubuntu-rootfs -d "$ROOTFS" -F "$IMG"
