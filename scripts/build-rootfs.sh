@@ -38,6 +38,21 @@ echo "kernel release: $KREL (commit $KCOMMIT)"
 BUILD_ID="${KCOMMIT:0:12}-$(date -u +%Y%m%d%H%M%S)"
 echo "build id: $BUILD_ID"
 
+# --- 0. host tool preflight (fail in seconds, not after mmdebstrap) ---
+# Ubuntu noble's mkbootimg package is broken (missing gki module,
+# Launchpad 2058228), so use the vendored scripts/mkbootimg.py
+# (LineageOS lineage-20.0 @40a19c4, gki import optional; no GKI signing).
+MKBOOTIMG_SHA256="b412ccb433dc9a027c43a888cf2db196e0cc4eb93952a2be55cf59c96e0f843b"
+echo "$MKBOOTIMG_SHA256  scripts/mkbootimg.py" | sha256sum -c - >/dev/null || {
+  echo "ERROR: vendored mkbootimg.py sha256 mismatch" >&2; exit 1; }
+python3 scripts/mkbootimg.py --help >/dev/null || {
+  echo "ERROR: vendored mkbootimg.py does not run" >&2; exit 1; }
+for tool in mmdebstrap mke2fs debugfs e2fsck zstd split curl sha256sum python3; do
+  command -v "$tool" >/dev/null || {
+    echo "ERROR: host tool $tool missing" >&2; exit 1; }
+done
+echo "host tool preflight OK"
+
 # --- 1. mmdebstrap base system (build-time official ports, all pockets) ---
 rm -rf "$ROOTFS"
 # NOTE: --variant=minbase installs only Priority:required packages;
@@ -232,7 +247,7 @@ for dtb in "${dtbs[@]}"; do
   DECOMP=$((KERNEL_SIZE + INITRD_SIZE + $(stat -c%s "$dtb")))
   [ "$DECOMP" -le "$GATE_DECOMPRESSED_MAX" ] || {
     echo "ERROR: decompressed sum $DECOMP exceeds 50MiB gate for $name" >&2; exit 1; }
-  mkbootimg \
+  python3 scripts/mkbootimg.py \
     --kernel "$WORK/Image.gz-dtb" \
     --ramdisk "$INITRD" \
     --base "$BOOT_BASE" \
