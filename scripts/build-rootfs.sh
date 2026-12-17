@@ -168,6 +168,7 @@ bash scripts/fetch-firmware.sh "$ROOTFS"
 for u in op3t-usb-gadget.service op3t-battery-guard.service \
   op3t-firstboot-resize.service op3t-firmware-extract.service \
   op3t-healthcheck.timer op3t-metrics.timer op3t-maint.timer \
+  op3t-wifi-rescan.service \
   serial-getty@ttyGS0.service; do
   chroot "$ROOTFS" systemctl unmask "$u" 2>/dev/null || true
   chroot "$ROOTFS" systemctl enable "$u"

@@ -1,0 +1,12 @@
+[Unit]
+Description=OP3T WiFi PCIe late-link rescan self-heal
+After=op3t-firmware-extract.service NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/op3t-wifi-rescan
+TimeoutStartSec=180
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,25 @@
+#!/bin/bash
+# msm8996 mainline WiFi/USB boot race self-heal (gemini pmOS lesson):
+# QCA6174 PCIe link can appear late (76-86s); USB PHY PLL can fail first probe.
+# Wait for wlan, rescan PCI, reload ath10k_pci once if still absent.
+set -u
+log() { echo "op3t-wifi-rescan: $*"; }
+
+for i in $(seq 1 24); do
+  if ls /sys/class/net/ 2>/dev/null | grep -q '^wl'; then
+    log "wlan present after $((i*5))s"; break
+  fi
+  if [ "$i" -eq 6 ] || [ "$i" -eq 12 ]; then
+    log "no wlan at $((i*5))s, PCI rescan"
+    echo 1 > /sys/bus/pci/rescan 2>/dev/null || true
+  fi
+  if [ "$i" -eq 18 ]; then
+    log "no wlan at 90s, reload ath10k_pci"
+    modprobe -r ath10k_pci 2>/dev/null || true
+    sleep 2
+    modprobe ath10k_pci 2>/dev/null || true
+  fi
+  sleep 5
+done
+ls /sys/class/net/ 2>/dev/null | grep -q '^wl' || log "WARNING wlan still absent after 120s"
+exit 0
