@@ -6,6 +6,7 @@
   "live-restore": true,
   "iptables": true,
   "ip6tables": false,
+  "dns": ["223.5.5.5", "119.29.29.29"],
   "registry-mirrors": ["https://docker.m.daocloud.io", "https://docker.nju.edu.cn"],
   "default-address-pools": [{"base": "172.30.0.0/16", "size": 24}],
   "max-concurrent-downloads": 2

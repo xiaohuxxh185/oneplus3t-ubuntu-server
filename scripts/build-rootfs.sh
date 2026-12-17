@@ -66,7 +66,7 @@ rm -rf "$ROOTFS"
 # oomd->same-name packages, fake-hwclock-*->fake-hwclock,
 # systemd-time-wait-sync->systemd, fstrim.timer->util-linux (required,
 # in minbase), nftables->nftables.
-PKGS="apt,apt-utils,systemd,systemd-sysv,systemd-resolved,systemd-timesyncd,systemd-oomd,systemd-zram-generator,udev,dbus,openssh-server,network-manager,wpasupplicant,wireless-regdb,iw,iproute2,iputils-ping,curl,ca-certificates,gnupg,sudo,locales,tzdata,kmod,initramfs-tools,e2fsprogs,nftables,iptables,apparmor,fake-hwclock,unattended-upgrades,logrotate,python3,mtools,zstd,linux-firmware-qualcomm-wireless,linux-firmware-qualcomm-graphics,libgl1-mesa-dri,libegl-mesa0,libegl1,libgles2,libgbm1,mesa-utils,ffmpeg,v4l-utils,gstreamer1.0-tools,gstreamer1.0-plugins-good,qrtr-tools,libqrtr1,rmtfs,tqftpserv,protection-domain-mapper,pciutils,usbutils"
+PKGS="apt,apt-utils,systemd,systemd-sysv,systemd-resolved,systemd-timesyncd,systemd-oomd,systemd-zram-generator,udev,dbus,openssh-server,network-manager,wpasupplicant,wireless-regdb,iw,iproute2,iputils-ping,curl,ca-certificates,gnupg,sudo,locales,tzdata,kmod,initramfs-tools,busybox-static,e2fsprogs,nftables,iptables,apparmor,fake-hwclock,unattended-upgrades,logrotate,python3,mtools,zstd,linux-firmware-qualcomm-wireless,linux-firmware-qualcomm-graphics,libgl1-mesa-dri,libegl-mesa0,libegl1,libgles2,libgbm1,mesa-utils,ffmpeg,v4l-utils,gstreamer1.0-tools,gstreamer1.0-plugins-good,qrtr-tools,libqrtr1,rmtfs,tqftpserv,protection-domain-mapper,pciutils,usbutils"
 mmdebstrap \
   --architectures=arm64 \
   --variant=minbase \
@@ -221,7 +221,14 @@ EOF
 chroot "$ROOTFS" update-initramfs -c -k "$KREL"
 INITRD="$ROOTFS/boot/initrd.img-$KREL"
 [ -f "$INITRD" ] || { echo "initramfs not generated" >&2; exit 1; }
-lsinitramfs "$INITRD" > "$OUT/initramfs-contents.txt" 2>/dev/null || true
+chroot "$ROOTFS" lsinitramfs "/boot/initrd.img-$KREL" \
+  > "$OUT/initramfs-contents.txt"
+# USB rescue must be inside: premount script, busybox, gadget modules.
+for needle in "scripts/init-premount/op3t-usb-rescue" "bin/busybox" \
+              "usb_f_rndis" "usb_f_ncm" "libcomposite"; do
+  grep -q "$needle" "$OUT/initramfs-contents.txt" \
+    || { echo "ERROR: initramfs missing $needle (USB rescue)" >&2; exit 1; }
+done
 INITRD_SIZE="$(stat -c%s "$INITRD")"
 echo "initramfs: $INITRD_SIZE bytes (gate $GATE_INITRAMFS_MAX)"
 [ "$INITRD_SIZE" -le "$GATE_INITRAMFS_MAX" ] || {

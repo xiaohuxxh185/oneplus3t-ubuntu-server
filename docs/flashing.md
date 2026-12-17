@@ -76,6 +76,10 @@ usbcore.autosuspend=-1 apparmor=1 security=apparmor`。
 2. **USB gadget 救援**：USB 连电脑，电脑侧网卡设 172.16.42.2/24，
    `ssh ubuntu@172.16.42.1`（构建时注入的公钥）；ACM 串口
    （Linux ttyACM0 / Windows COM）serial-getty 可登录。
+   若 root 分区挂载失败，initramfs 会自动起同地址 USB gadget
+   救援（电脑侧 172.16.42.2/24 后 `telnet 172.16.42.1` 进 shell，
+   修好重启）；也可 cmdline 加 `op3t.rescue=1` 强制进入。
+   正常启动不开启 telnet。
 3. **WiFi**：首启提取日志 `cat /var/log/op3t-firmware-extract.log` 与
    `/var/lib/op3t-firmware/*.status`；连 WiFi：
    `sudo nmcli dev wifi connect "<SSID>" password "<密码>"`

@@ -1,0 +1,79 @@
+#!/bin/sh
+# initramfs USB rescue (pmOS/Mobian style): if the root partition does
+# not appear, or cmdline carries op3t.rescue=1, bring up a USB gadget
+# network (RNDIS+NCM, 172.16.42.1/24) with a busybox telnet shell so
+# the box is reachable from a PC even when root mount would panic.
+# Normal boots (root present, no flag) exit immediately and expose
+# nothing. Physical USB access is required either way.
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in
+  prereqs) prereqs; exit 0 ;;
+esac
+
+RESCUE=0
+grep -q "op3t.rescue=1" /proc/cmdline 2>/dev/null && RESCUE=1
+if [ "$RESCUE" = 0 ]; then
+  # Give UFS/udev a few seconds to surface the root partition.
+  i=0
+  while [ $i -lt 10 ]; do
+    [ -e /dev/disk/by-partlabel/userdata ] && exit 0
+    sleep 0.5; i=$((i + 1))
+  done
+  echo "op3t-rescue: root partition not found, starting USB rescue" >&2
+fi
+
+for m in libcomposite usb_f_rndis usb_f_ncm usb_f_acm; do
+  modprobe "$m" 2>/dev/null || true
+done
+mount -t configfs none /sys/kernel/config 2>/dev/null || true
+G=/sys/kernel/config/usb_gadget/op3t-rescue
+UDC="$(ls /sys/class/udc 2>/dev/null | head -1)"
+if [ -z "$UDC" ]; then
+  echo "op3t-rescue: no UDC (host role/unplugged), cannot start gadget" >&2
+  exit 0
+fi
+mkdir -p "$G/strings/0x409" "$G/configs/c.1/strings/0x409" \
+         "$G/configs/c.2/strings/0x409" \
+         "$G/functions/rndis.usb0" "$G/functions/ncm.usb0" \
+         "$G/functions/acm.GS0"
+echo 0x1d6b > "$G/idVendor"; echo 0x0104 > "$G/idProduct"
+echo 0xEF > "$G/bDeviceClass"; echo 0x02 > "$G/bDeviceSubClass"
+echo 0x01 > "$G/bDeviceProtocol"
+echo "op3t-rescue" > "$G/strings/0x409/serialnumber"
+echo "OnePlus 3T Rescue" > "$G/strings/0x409/product"
+echo "op3t" > "$G/strings/0x409/manufacturer"
+echo "02:42:16:42:00:01" > "$G/functions/rndis.usb0/dev_addr"
+echo "02:42:16:42:00:02" > "$G/functions/rndis.usb0/host_addr"
+echo "02:42:16:42:00:01" > "$G/functions/ncm.usb0/dev_addr"
+echo "02:42:16:42:00:02" > "$G/functions/ncm.usb0/host_addr"
+echo "RNDIS+ACM" > "$G/configs/c.1/strings/0x409/configuration"
+echo "NCM+ACM" > "$G/configs/c.2/strings/0x409/configuration"
+ln -s "$G/functions/rndis.usb0" "$G/configs/c.1/" 2>/dev/null || true
+ln -s "$G/functions/acm.GS0" "$G/configs/c.1/" 2>/dev/null || true
+ln -s "$G/functions/ncm.usb0" "$G/configs/c.2/" 2>/dev/null || true
+echo 1 > "$G/os_desc/use" 2>/dev/null || true
+echo "MSFT100" > "$G/os_desc/qw_sign" 2>/dev/null || true
+echo "RNDIS" > "$G/functions/rndis.usb0/os_desc/interface.rndis/compatible_id" 2>/dev/null || true
+ln -s "$G/configs/c.1" "$G/os_desc/" 2>/dev/null || true
+echo "$UDC" > "$G/UDC"
+
+i=0
+while [ $i -lt 20 ]; do
+  ip link show usb0 >/dev/null 2>&1 && break
+  sleep 0.5; i=$((i + 1))
+done
+ip addr add 172.16.42.1/24 dev usb0 2>/dev/null || \
+  ifconfig usb0 172.16.42.1 netmask 255.255.255.0 2>/dev/null || true
+ip link set usb0 up 2>/dev/null || ifconfig usb0 up 2>/dev/null || true
+
+echo "op3t-rescue: USB gadget up at 172.16.42.1/24" >&2
+echo "op3t-rescue: PC side set 172.16.42.2/24, then: telnet 172.16.42.1" >&2
+if busybox telnetd -l /bin/sh -p 23 2>/dev/null; then
+  echo "op3t-rescue: telnet shell on 172.16.42.1:23 (reboot to exit)" >&2
+else
+  echo "op3t-rescue: telnetd unavailable, network only (ping 172.16.42.1)" >&2
+fi
+# Hold initramfs here: root is missing or rescue was forced. Fix from
+# the telnet/serial shell, then reboot.
+while true; do sleep 3600; done

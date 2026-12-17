@@ -1,0 +1,19 @@
+#!/bin/sh
+# Build-time hook: guarantee USB gadget rescue modules + busybox land in
+# the initramfs (pmOS/Mobian-style debug shell when root mount fails).
+set -e
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in
+  prereqs) prereqs; exit 0 ;;
+esac
+. /usr/share/initramfs-tools/hook-functions
+for m in libcomposite configfs usb_f_rndis usb_f_ncm usb_f_acm \
+         dwc3 dwc3_qcom phy_qcom_qusb2 extcon_usbc_fusb301; do
+  manual_add_modules "$m"
+done
+# busybox provides sh/ip/telnetd for the rescue shell; BUSYBOX=auto in
+# initramfs.conf includes it when present, copy explicitly to be sure.
+if [ -x /bin/busybox ]; then
+  copy_exec /bin/busybox /bin
+fi
