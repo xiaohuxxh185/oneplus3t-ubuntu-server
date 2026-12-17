@@ -85,9 +85,16 @@ id ubuntu >/dev/null 2>&1 || useradd -m -s /bin/bash -G sudo,docker ubuntu
 usermod -p "$SSH_PASSWORD_HASH" ubuntu
 passwd -l root
 echo op3t > /etc/hostname
-systemctl enable ssh NetworkManager docker tailscaled systemd-timesyncd \
+# Some packages ship masked by preset/postinst (fake-hwclock on Ubuntu
+# noble is masked out of the box); systemctl enable refuses masked units
+# and, under set -e, kills the build. Unmask each unit before enabling
+# so any preset-masked unit in this list is handled the same way.
+for u in ssh NetworkManager docker tailscaled systemd-timesyncd \
   systemd-resolved fake-hwclock systemd-time-wait-sync fstrim.timer \
-  nftables systemd-oomd
+  nftables systemd-oomd; do
+  systemctl unmask "$u" 2>/dev/null || true
+  systemctl enable "$u"
+done
 # Baseband experiment packages: installed but masked (default disabled).
 for u in rmtfs.service tqftpserv.service pd-mapper.service qrtr-ns.service; do
   systemctl mask "$u" 2>/dev/null || true
@@ -121,11 +128,13 @@ tar --zstd -xf "$KDIR/modules.tar.zst" -C "$ROOTFS"
 bash scripts/fetch-firmware.sh "$ROOTFS"
 
 # --- 5. enable op3t services, identity hygiene ---
-chroot "$ROOTFS" systemctl enable \
-  op3t-usb-gadget.service op3t-battery-guard.service \
+for u in op3t-usb-gadget.service op3t-battery-guard.service \
   op3t-firstboot-resize.service op3t-firmware-extract.service \
   op3t-healthcheck.timer op3t-metrics.timer op3t-maint.timer \
-  serial-getty@ttyGS0.service
+  serial-getty@ttyGS0.service; do
+  chroot "$ROOTFS" systemctl unmask "$u" 2>/dev/null || true
+  chroot "$ROOTFS" systemctl enable "$u"
+done
 # No baked identity: host keys + machine-id generated on first boot.
 rm -f "$ROOTFS"/etc/ssh/ssh_host_*
 : > "$ROOTFS/etc/machine-id"
