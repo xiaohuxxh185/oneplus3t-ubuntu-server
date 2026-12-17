@@ -90,7 +90,16 @@ if command -v ccache >/dev/null 2>&1; then
   export CC="ccache gcc"
   ccache --max-size=2G >/dev/null || true
 fi
-make -j"$(nproc)" Image.gz dtbs modules
+set +e
+make -j"$(nproc)" Image.gz dtbs modules > "$WORK/build.log" 2>&1
+MAKE_RC=$?
+set -e
+tail -50 "$WORK/build.log"
+if [ "$MAKE_RC" -ne 0 ]; then
+  echo "::error::make failed rc=$MAKE_RC"
+  tail -20 "$WORK/build.log" | while IFS= read -r l; do echo "::error::$l"; done
+  exit "$MAKE_RC"
+fi
 
 KREL="$(make -s kernelrelease)"
 echo "$KREL" > "$OUT/kernel-release.txt"
