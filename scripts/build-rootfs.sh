@@ -253,6 +253,26 @@ for pocket in noble noble-updates noble-security noble-backports; do
 done
 if chroot "$ROOTFS" dpkg -l snapd cloud-init 2>/dev/null | grep -q '^ii'; then
   echo "ERROR: snapd/cloud-init present" >&2; exit 1; fi
+# SSH must be built-in and auto-start on first boot (no computer handy):
+# service enabled, host-key generation drop-in present, password auth on,
+# only ubuntu allowed, and sshd config syntax valid. Host keys are
+# generated temporarily for sshd -t, then removed (never baked).
+chroot "$ROOTFS" systemctl is-enabled ssh >/dev/null || {
+  echo "ERROR: ssh service not enabled" >&2; exit 1; }
+[ -f "$ROOTFS/etc/systemd/system/ssh.service.d/hostkeys.conf" ] || {
+  echo "ERROR: ssh hostkeys drop-in missing" >&2; exit 1; }
+grep -q 'ssh-keygen -A' "$ROOTFS/etc/systemd/system/ssh.service.d/hostkeys.conf" || {
+  echo "ERROR: ssh hostkeys drop-in lacks ssh-keygen -A" >&2; exit 1; }
+grep -q '^AllowUsers ubuntu' "$ROOTFS/etc/ssh/sshd_config.d/10-op3t.conf" || {
+  echo "ERROR: AllowUsers ubuntu missing" >&2; exit 1; }
+chroot "$ROOTFS" ssh-keygen -A >/dev/null
+install -d -m 0755 "$ROOTFS/run/sshd"
+chroot "$ROOTFS" /usr/sbin/sshd -t || {
+  echo "ERROR: sshd -t config test failed" >&2; exit 1; }
+rm -f "$ROOTFS"/etc/ssh/ssh_host_*
+if ls "$ROOTFS"/etc/ssh/ssh_host_* >/dev/null 2>&1; then
+  echo "ERROR: temporary SSH host key not cleaned" >&2; exit 1; fi
+echo "SSH auto-start assertions OK (enabled, hostkeys drop-in, sshd -t)"
 chroot "$ROOTFS" dpkg -l > "$OUT/dpkg-list.txt" || true
 
 # --- 6. initramfs (slim: MODULES=list) ---
