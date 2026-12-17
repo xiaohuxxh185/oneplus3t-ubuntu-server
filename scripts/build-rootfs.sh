@@ -286,8 +286,15 @@ echo "SSH auto-start assertions OK (enabled, hostkeys drop-in, sshd -t)"
   echo "ERROR: hostname is not op3t" >&2; exit 1; }
 chroot "$ROOTFS" systemctl is-enabled avahi-daemon >/dev/null || {
   echo "ERROR: avahi-daemon not enabled (op3t.local discovery)" >&2; exit 1; }
-grep -q '^wifi.powersave=2' "$ROOTFS/etc/NetworkManager/conf.d/20-op3t-wifi.conf" || {
-  echo "ERROR: WiFi powersave not disabled" >&2; exit 1; }
+# Ubuntu ships default-wifi-powersave-on.conf (powersave=3); NM reads
+# conf.d in order, later wins, and "default-..." sorts after "20-...",
+# so it silently re-enabled powersave. Remove it and keep our file at
+# 99- so nothing packaged later can override powersave=2.
+rm -f "$ROOTFS/etc/NetworkManager/conf.d/default-wifi-powersave-on.conf"
+[ ! -e "$ROOTFS/etc/NetworkManager/conf.d/default-wifi-powersave-on.conf" ] || {
+  echo "ERROR: default-wifi-powersave-on.conf still present" >&2; exit 1; }
+grep -q '^wifi.powersave=2' "$ROOTFS/etc/NetworkManager/conf.d/99-op3t-wifi.conf" || {
+  echo "ERROR: WiFi powersave not disabled (99-op3t-wifi.conf)" >&2; exit 1; }
 echo "Discovery assertions OK (hostname op3t, avahi op3t.local, powersave off)"
 chroot "$ROOTFS" dpkg -l > "$OUT/dpkg-list.txt" || true
 
@@ -359,6 +366,12 @@ if [ -n "$LK2ND_SHA256" ]; then
 else
   echo "WARN: LK2ND_SHA256 not pinned; actual: $(sha256sum "$WORK/lk2nd-msm8996.img" | cut -d' ' -f1)" >&2
 fi
+# First-flash safety: system idle depth capped at retention (1), not
+# power collapse (2, no RPM/MPM wakeup handshake in mainline).
+case "$KERNEL_CMDLINE" in
+  *"cpuidle_msm8996.msm8996_system_depth=1"*) ;;
+  *) echo "ERROR: cmdline missing cpuidle_msm8996.msm8996_system_depth=1" >&2; exit 1 ;;
+esac
 KERNEL_SIZE="$(stat -c%s "$KDIR/Image.gz")"
 for dtb in "${dtbs[@]}"; do
   name="$(basename "$dtb" .dtb)"

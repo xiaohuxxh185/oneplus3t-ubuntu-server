@@ -29,6 +29,8 @@ apt 源清华 TUNA ubuntu-ports 四 pocket、官方内核包 pin 死。
 2. 手动运行 workflow **build-kernel**：钉 commit 编 arttttt/linux-op3t
    `op3t/6.12-cluster-idle`（含 cluster/system 三层 idle），产物 artifact `kernel-op3t`
    （Image.gz、DTB 双面板×显示开关变体、modules.tar.zst、manifest）。
+   panel 驱动（DRM_PANEL_SAMSUNG_S6E3FA3/FA5）当前未启用，
+   display-on 变体点不亮本地屏、只救 GPU render 节点；无头运行不受影响。
 3. 手动运行 workflow **build-rootfs**：下载最近一次成功的 kernel
    artifact，mmdebstrap 组 Ubuntu rootfs，产物 artifact `image-op3t`
    （combined-boot-*.img、rootfs.ext4.zst 分卷、sha256sums）。

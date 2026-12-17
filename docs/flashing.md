@@ -5,6 +5,9 @@
 > 面板变体 s6e3fa3/s6e3fa5 未确认前，两个面板的 boot 镜像都备好；
 > 每面板有 display-off（默认，无头）与 display-on（回退）两变体，
 > 先刷 display-off，GPU renderD128 不出现再刷 display-on。
+> 注意：panel 驱动（DRM_PANEL_SAMSUNG_S6E3FA3/FA5）当前未启用，
+> display-on 变体点不亮本地屏，只能救 GPU render 节点；无头运行
+> 不受影响，不要指望本地屏输出排障。
 > 先读 docs/research/FOUR-PARTY.md 与 PRIORITY-WIFI-USB-CHARGING.md。
 
 ## 0. 硬件基线与备份（不可跳过）
@@ -93,6 +96,14 @@ usbcore.autosuspend=-1 apparmor=1 security=apparmor`。
 6. **其余**：`uname -a`（6.12.x-msm8996）、`docker run --rm hello-world`、
    GPU `ls /dev/dri/renderD128`、Venus `v4l2-ctl --list-devices`、
    重启后自动联网；最后 24h 浸泡 → 7 天常开 + 断电恢复实测。
+7. **长睡深度**：首刷 cmdline 带
+   `cpuidle_msm8996.msm8996_system_depth=1`（retention），因 depth 2
+   的 system power collapse 需要 RPM/MPM 唤醒握手、主线没有，
+   长睡可能不醒。验收顺序：先在 depth 1 下确认长待机可唤醒
+   （SSH 断开重连、WiFi 不掉）；再运行时放开试 depth 2：
+   `echo 2 | sudo tee /sys/module/cpuidle_msm8996/parameters/msm8996_system_depth`，
+   观察数小时唤醒与温度；确认无长睡不醒后，下一轮构建去掉
+   cmdline 参数固化。试 depth 2 期间确保能物理接触手机。
 
 ## 救砖
 
