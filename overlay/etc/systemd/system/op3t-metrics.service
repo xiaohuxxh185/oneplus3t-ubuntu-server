@@ -1,0 +1,5 @@
+[Unit]
+Description=OP3T metrics sample to journal
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/op3t-metrics

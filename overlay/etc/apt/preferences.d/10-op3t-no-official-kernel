@@ -1,0 +1,11 @@
+Package: linux-image-* linux-headers-* linux-modules-* linux-modules-extra-*
+Pin: release o=Ubuntu
+Pin-Priority: -1
+
+Package: linux-generic linux-generic-* linux-image-generic linux-headers-generic linux-virtual*
+Pin: release o=Ubuntu
+Pin-Priority: -1
+
+Package: linux-tools-* linux-buildinfo-*
+Pin: release o=Ubuntu
+Pin-Priority: -1

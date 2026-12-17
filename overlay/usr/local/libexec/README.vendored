@@ -1,0 +1,6 @@
+ath10k-bdencoder: vendored from https://github.com/qca/qca-swiss-army-knife
+commit c98e7cace89e1968faad3d4e87181ab0d6ef0446
+sha256 c4ae62fe60a94299f42186983ce17cb4ea6a067e743f79ca21f488ad5990567d
+License header retained in the file (permissive, Qualcomm Atheros / Linux Foundation).
+Used only at first boot on-device to generate board-2.bin from the device's
+own modem partition. No proprietary blob is stored in this repository.

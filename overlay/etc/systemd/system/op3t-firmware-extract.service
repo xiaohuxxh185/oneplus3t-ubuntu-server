@@ -1,0 +1,10 @@
+[Unit]
+Description=Extract device firmware (board-2/zap/venus) from own modem partition
+After=local-fs.target systemd-udev-settle.service
+Before=NetworkManager.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/op3t-firmware-extract
+RemainAfterExit=yes
+[Install]
+WantedBy=multi-user.target

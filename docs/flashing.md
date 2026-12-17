@@ -1,0 +1,95 @@
+# 刷机步骤（定稿，未实机验证）
+
+> 前置：能传数据的数据线、能跑 fastboot/adb 的电脑、TWRP recovery 镜像、
+> 已下载并校验 sha256 的 combined-boot-*.img 与 rootfs.ext4.zst 分卷。
+> 面板变体 s6e3fa3/s6e3fa5 未确认前，两个面板的 boot 镜像都备好；
+> 每面板有 display-off（默认，无头）与 display-on（回退）两变体，
+> 先刷 display-off，GPU renderD128 不出现再刷 display-on。
+> 先读 docs/research/FOUR-PARTY.md 与 PRIORITY-WIFI-USB-CHARGING.md。
+
+## 0. 硬件基线与备份（不可跳过）
+
+- 当前系统先测：电池鼓包目检（后盖缝隙/屏幕翘起，已鼓包换电芯不上线）、
+  充电、WiFi、USB、UFS 健康。
+- 全分区备份**两份**并校验 sha256，至少：boot、recovery、
+  **EFS（modemst1/modemst2/fsg/fsc）**、**modem**、**persist**。
+  备份放电脑并确认可读。解锁会清数据。
+
+## 1. 解锁 bootloader
+
+```
+adb reboot bootloader
+fastboot flashing unlock   # 屏幕确认；清数据
+```
+
+本机屏幕损坏，解锁确认的按键操作方式需先演练/确认。
+
+## 2. 刷 TWRP 并验证救砖路
+
+```
+fastboot flash recovery twrp.img
+fastboot reboot recovery
+adb devices   # 应显示 recovery
+```
+
+TWRP 分区之后不再动，它是刷机/救砖的 adb 通道。
+
+## 3. 写 userdata（rootfs）——只写白名单分区
+
+只允许写 **boot** 与 **userdata**。原厂 `fastboot flash userdata`
+在 3T 上是 no-op 假成功，不要用。TWRP 内 dd：
+
+```
+cat rootfs.ext4.zst.part-* > rootfs.ext4.zst
+sha256sum -c sha256sums
+zstd -d rootfs.ext4.zst
+adb push rootfs.ext4 /tmp/r.img
+adb shell 'sha256sum /tmp/r.img'   # 与本地比对，防推送损坏
+adb shell 'umount /data 2>/dev/null; dd if=/tmp/r.img of=/dev/block/bootdevice/by-name/userdata bs=1048576; sync'
+# 写后读回校验：读回同等字节数比 sha256
+adb shell 'dd if=/dev/block/bootdevice/by-name/userdata bs=1048576 count=<镜像MiB数> | sha256sum'
+```
+
+USB 大写入可能掉线：写操作放设备端后台执行（nohup），轮询完成标记；
+先例脚本见 arttttt/oneplus3t-pmos-server build/install.sh flash()。
+不用 `fastboot boot` 测主线内核：它绕过 lk2nd 的设备 fixup。
+
+## 4. 刷 boot（lk2nd + 主线 boot image 合并镜像）
+
+```
+adb reboot bootloader
+fastboot flash boot combined-boot-<panel>-display-off.img
+fastboot reboot
+```
+
+boot 参数（已烘焙，LOS 22.2 BoardConfig 旁证）：base 0x80000000、
+pagesize 4096、kernel offset 0x8000、ramdisk offset 0x02200000、
+tags offset 0x02000000、header v0；lk2nd 占前 512KiB。
+cmdline 含 `root=PARTLABEL=userdata pcie_aspm=off pci=nomsi
+usbcore.autosuspend=-1 apparmor=1 security=apparmor`。
+
+## 5. 首次联网与验收（顺序：充电 → WiFi → USB gadget → OTG → 其余）
+
+1. **充电先验**：`ls /sys/class/power_supply/` 应有 qcom-smbchg-usb、
+   bq27541-0；插电 online=1；capacity/current_now/voltage_now/temp
+   读数合理；限流三档手动验证后恢复守护，SOC 向 50% 收敛。
+2. **USB gadget 救援**：USB 连电脑，电脑侧网卡设 172.16.42.2/24，
+   `ssh ubuntu@172.16.42.1`（构建时注入的公钥）；ACM 串口
+   （Linux ttyACM0 / Windows COM）serial-getty 可登录。
+3. **WiFi**：首启提取日志 `cat /var/log/op3t-firmware-extract.log` 与
+   `/var/lib/op3t-firmware/*.status`；连 WiFi：
+   `sudo nmcli dev wifi connect "<SSID>" password "<密码>"`
+   （密码只在设备上输入，不进仓）；`iw dev wlan0 get power_save` 为 off。
+4. **Tailscale**：`sudo tailscale up --accept-dns=false --accept-routes=false`
+   按提示浏览器登录（不预置密钥）。
+5. **OTG 扩展**：角色判定 → U 盘/网卡/Hub 逐类枚举 → 供电实测。
+   host 模式与充电互斥，扩展时段用带电 Hub，SOC 低电量告警。
+6. **其余**：`uname -a`（6.12.x-msm8996）、`docker run --rm hello-world`、
+   GPU `ls /dev/dri/renderD128`、Venus `v4l2-ctl --list-devices`、
+   重启后自动联网；最后 24h 浸泡 → 7 天常开 + 断电恢复实测。
+
+## 救砖
+
+- 进 fastboot 重刷原厂 boot/recovery；userdata 写坏不影响 fastboot/TWRP。
+- lk2nd 诊断：`fastboot oem log`。
+- 恢复备份 boot + dd 回 userdata 备份；persist/EFS 永不覆盖。

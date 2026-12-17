@@ -1,0 +1,9 @@
+[Unit]
+Description=Grow root filesystem to fill userdata (first boot)
+After=local-fs.target
+Before=docker.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/op3t-firstboot-resize
+[Install]
+WantedBy=multi-user.target

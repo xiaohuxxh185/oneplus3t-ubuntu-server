@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+# Build OnePlus 3T mainline kernel + modules + DTBs (pinned commit).
+# Output: out/kernel/{Image.gz,*.dtb,modules.tar.zst,config,
+#         kernel-release.txt,kernel-commit.txt,build-manifest.json,sha256sums}
+set -euo pipefail
+cd "$(dirname "$0")/.."
+REPO="$PWD"
+# shellcheck disable=SC1091
+source config/build.env
+
+WORK="${WORK:-$PWD/work}"
+OUT="$PWD/out/kernel"
+mkdir -p "$WORK" "$OUT"
+
+[ -n "$KERNEL_COMMIT" ] || { echo "ERROR: KERNEL_COMMIT empty; pin the branch tip" >&2; exit 1; }
+[ -f "$BASE_CONFIG_FILE" ] || { echo "ERROR: vendored base config $BASE_CONFIG_FILE missing" >&2; exit 1; }
+if [ -n "$BASE_CONFIG_SHA256" ]; then
+  echo "$BASE_CONFIG_SHA256  $BASE_CONFIG_FILE" | sha256sum -c - \
+    || { echo "ERROR: base config sha256 mismatch" >&2; exit 1; }
+fi
+
+# --- fetch kernel source at the pinned commit ---
+if [ ! -d "$WORK/linux/.git" ]; then
+  git clone --filter=blob:none --no-checkout "$KERNEL_REPO" "$WORK/linux"
+fi
+cd "$WORK/linux"
+git fetch --depth 1 origin "$KERNEL_COMMIT"
+git checkout --detach "$KERNEL_COMMIT"
+HEAD_SHA="$(git rev-parse HEAD)"
+[ "$HEAD_SHA" = "$KERNEL_COMMIT" ] || {
+  echo "ERROR: HEAD $HEAD_SHA != pinned $KERNEL_COMMIT" >&2; exit 1; }
+echo "$HEAD_SHA" > "$OUT/kernel-commit.txt"
+git log -1 --oneline > "$OUT/kernel-head.txt"
+echo "kernel commit: $HEAD_SHA"
+head -5 Makefile | grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL)' || true
+
+# Record cpuidle/ACD evidence for the artifact (acceptance, not a gate:
+# ACD absence is handled by TODO + throughput gate, never faked as fixed).
+{
+  # cpuidle three-layer on cluster-idle branch: per-CPU PSCI/vendor SMC
+  # + cluster/system domain idle (cpuidle-msm8996.c, domain-idle-states).
+  test -f drivers/cpuidle/cpuidle-msm8996.c \
+    && echo "cpuidle-msm8996.c (cluster/system): present" \
+    || echo "cpuidle-msm8996.c (cluster/system): ABSENT - wrong branch?"
+  grep -q "domain-idle-states" arch/arm64/boot/dts/qcom/msm8996.dtsi \
+    && echo "domain-idle-states: present" \
+    || echo "domain-idle-states: ABSENT"
+  git log --oneline -30 | grep -iE 'cpuidle|idle|acd' || echo "no cpuidle/acd commits in last 30"
+  # ACD half-frequency fix (upstream 69ead47d) verified NOT backported
+  # to this branch 2026-12-17. Do not claim fixed: acceptance must
+  # measure sustained throughput vs frequency.
+  grep -q "cpu_clk_8996_leave_acd" drivers/clk/qcom/clk-cpu-8996.c \
+    && echo "ACD half-freq fix: present" \
+    || echo "ACD half-freq fix: ABSENT (known; TODO backport + throughput gate)"
+} > "$OUT/kernel-evidence.txt" || true
+cat "$OUT/kernel-evidence.txt"
+
+# --- base config: vendored arttttt config, no silent fallback ---
+cp "$REPO/$BASE_CONFIG_FILE" .config
+make ARCH=arm64 olddefconfig
+
+# --- merge fragment ---
+./scripts/kconfig/merge_config.sh -m .config "$REPO/config/kernel-fragment.config" >/dev/null
+make ARCH=arm64 olddefconfig
+
+# --- assert every fragment symbol landed (y or m) ---
+fail=0
+while IFS= read -r line; do
+  case "$line" in
+    CONFIG_*=*)
+      sym="${line%%=*}"
+      if [ "$sym" = "CONFIG_LOCALVERSION" ]; then
+        grep -qx 'CONFIG_LOCALVERSION="-msm8996"' .config \
+          || { echo "MISSING/WRONG: CONFIG_LOCALVERSION" >&2; fail=1; }
+      elif ! grep -qE "^${sym}=(y|m)$" .config; then
+        echo "MISSING required config: $sym (wanted $line)" >&2; fail=1
+      fi
+      ;;
+  esac
+done < "$REPO/config/kernel-fragment.config"
+grep -qx '# CONFIG_LOCALVERSION_AUTO is not set' .config \
+  || { echo "CONFIG_LOCALVERSION_AUTO must be off" >&2; fail=1; }
+[ "$fail" -eq 0 ] || { echo "config verification failed" >&2; exit 1; }
+echo "config fragment: all symbols landed"
+
+# --- build (native arm64 runner; ccache if available) ---
+export ARCH=arm64
+if command -v ccache >/dev/null 2>&1; then
+  export CC="ccache gcc"
+  ccache --max-size=2G >/dev/null || true
+fi
+make -j"$(nproc)" Image.gz dtbs modules
+
+KREL="$(make -s kernelrelease)"
+echo "$KREL" > "$OUT/kernel-release.txt"
+echo "kernel release: $KREL"
+case "$KREL" in
+  *"$KERNEL_LOCALVERSION") ;;
+  *) echo "ERROR: kernelrelease $KREL lacks $KERNEL_LOCALVERSION suffix" >&2; exit 1 ;;
+esac
+
+# --- collect artifacts ---
+cp arch/arm64/boot/Image.gz "$OUT/"
+shopt -s nullglob
+dtbs=(arch/arm64/boot/dts/qcom/*oneplus3t*.dtb)
+[ "${#dtbs[@]}" -gt 0 ] || { echo "ERROR: no oneplus3t DTB built" >&2; exit 1; }
+cp "${dtbs[@]}" "$OUT/"
+cp .config "$OUT/config"
+
+# Display-off default DTBs + display-retained fallback DTBs.
+# Default: mdp/mdss/dsi/phy disabled (headless, GPU render node only).
+# Fallback: original DTB (display path retained) if renderD128 missing.
+if command -v fdtput >/dev/null 2>&1 && command -v fdtdump >/dev/null 2>&1; then
+  for dtb in "$OUT"/*oneplus3t*.dtb; do
+    case "$dtb" in *-display-off.dtb|*-display-on.dtb) continue ;; esac
+    base="$(basename "$dtb" .dtb)"
+    cp "$dtb" "$OUT/$base-display-on.dtb"
+    cp "$dtb" "$OUT/$base-display-off.dtb"
+    # Disable display nodes by compatible search in the dumped tree.
+    fdtdump "$dtb" > "$WORK/dump.dts" 2>/dev/null || true
+    python3 - "$WORK/dump.dts" > "$WORK/display-nodes.txt" <<'PYEOF' || true
+import re, sys
+text = open(sys.argv[1], errors="ignore").read()
+# Track node paths by brace depth; report nodes whose compatible
+# matches display blocks.
+path, depth_paths = [], {}
+compat_re = re.compile(r'compatible\s*=\s*"([^"]+)"')
+node_re = re.compile(r'^\s*([A-Za-z0-9_@,.\-]+)\s*\{')
+for line in text.splitlines():
+    m = node_re.match(line)
+    if m and "{" in line:
+        path.append(m.group(1))
+    cm = compat_re.search(line)
+    if cm and path:
+        c = cm.group(1)
+        if any(k in c for k in ("mdss", "mdp", "dsi")) and "gpu" not in c:
+            print("/" + "/".join(path[1:]) if len(path) > 1 else "/")
+    if "}" in line and path:
+        path.pop()
+PYEOF
+    while IFS= read -r node; do
+      [ -n "$node" ] || continue
+      fdtput -t s "$OUT/$base-display-off.dtb" "$node" status disabled 2>/dev/null \
+        && echo "display-off: $base $node disabled" || true
+    done < "$WORK/display-nodes.txt"
+    rm -f "$dtb"
+  done
+else
+  echo "WARN: fdtput/fdtdump missing; shipping DTBs without display variants" >&2
+fi
+ls -lh "$OUT"/*.dtb
+
+rm -rf "$WORK/modroot"
+make modules_install INSTALL_MOD_PATH="$WORK/modroot" INSTALL_MOD_STRIP=1 >/dev/null
+[ -d "$WORK/modroot/lib/modules/$KREL" ] || {
+  echo "ERROR: modules dir $KREL missing after modules_install" >&2; exit 1; }
+[ -s "$WORK/modroot/lib/modules/$KREL/modules.dep" ] || {
+  echo "ERROR: modules.dep empty" >&2; exit 1; }
+tar --zstd -cf "$OUT/modules.tar.zst" -C "$WORK/modroot" lib/modules
+
+# --- manifest + hashes ---
+python3 - "$OUT" "$KERNEL_COMMIT" "$KREL" <<'PYEOF'
+import hashlib, json, pathlib, sys
+out, commit, krel = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+files = {}
+for p in sorted(out.iterdir()):
+    if p.is_file() and p.name not in ("build-manifest.json", "sha256sums"):
+        files[p.name] = hashlib.sha256(p.read_bytes()).hexdigest()
+(out / "build-manifest.json").write_text(json.dumps(
+    {"kernel_commit": commit, "kernel_release": krel, "files": files},
+    indent=2) + "\n")
+PYEOF
+(cd "$OUT" && sha256sum ./* > sha256sums)
+ls -lh "$OUT"

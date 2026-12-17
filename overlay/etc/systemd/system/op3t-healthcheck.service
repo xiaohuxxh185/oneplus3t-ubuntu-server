@@ -1,0 +1,5 @@
+[Unit]
+Description=OP3T network health probe
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/op3t-healthcheck

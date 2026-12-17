@@ -1,0 +1,2 @@
+ACTION=="change", SUBSYSTEM=="extcon", RUN+="/bin/systemctl --no-block restart op3t-usb-gadget.service"
+ACTION=="change", SUBSYSTEM=="udc", RUN+="/bin/systemctl --no-block restart op3t-usb-gadget.service"

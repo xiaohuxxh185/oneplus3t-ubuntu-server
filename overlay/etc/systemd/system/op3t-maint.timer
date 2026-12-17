@@ -1,0 +1,8 @@
+[Unit]
+Description=OP3T weekly maintenance timer
+[Timer]
+OnCalendar=Sun 05:00
+RandomizedDelaySec=30min
+Persistent=true
+[Install]
+WantedBy=timers.target

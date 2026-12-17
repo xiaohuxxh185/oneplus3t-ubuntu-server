@@ -1,0 +1,74 @@
+#!/bin/sh
+# USB configfs gadget: RNDIS (c.1, Windows) + NCM (c.2, Linux/macOS)
+# + ACM serial console, fixed 172.16.42.1/24 first-boot SSH rescue.
+# Role-aware: in OTG host role there is no UDC peripheral function;
+# exit 0 and let the udev role rule re-run us when back to peripheral.
+set -eu
+G=/sys/kernel/config/usb_gadget/op3t
+log() { logger -t op3t-usb-gadget "$*" 2>/dev/null || echo "op3t-usb-gadget: $*" >&2; }
+modprobe libcomposite 2>/dev/null || true
+modprobe usb_f_rndis 2>/dev/null || true
+modprobe usb_f_ncm 2>/dev/null || true
+modprobe usb_f_acm 2>/dev/null || true
+# Host role detection: extcon reports USB_HOST, or no UDC present.
+for e in /sys/class/extcon/*/state; do
+  [ -r "$e" ] || continue
+  if grep -q "USB_HOST=1" "$e" 2>/dev/null; then
+    log "OTG host role active; gadget skipped"
+    exit 0
+  fi
+done
+UDC="$(ls /sys/class/udc 2>/dev/null | head -1 || true)"
+if [ -z "$UDC" ]; then
+  log "no UDC (host role or unplugged); gadget skipped"
+  exit 0
+fi
+if [ ! -d "$G" ]; then
+  mkdir -p "$G"
+  # Linux Foundation VID, multifunction composite PID (IAD).
+  echo 0x1d6b > "$G/idVendor"
+  echo 0x0104 > "$G/idProduct"
+  echo 0xEF > "$G/bDeviceClass"
+  echo 0x02 > "$G/bDeviceSubClass"
+  echo 0x01 > "$G/bDeviceProtocol"
+  mkdir -p "$G/strings/0x409"
+  echo "op3t-ubuntu" > "$G/strings/0x409/serialnumber"
+  echo "OnePlus 3T Ubuntu" > "$G/strings/0x409/product"
+  echo "op3t" > "$G/strings/0x409/manufacturer"
+  # Fixed locally-administered MACs so host-side config survives reboots.
+  mkdir -p "$G/functions/rndis.usb0" "$G/functions/ncm.usb0" "$G/functions/acm.GS0"
+  echo "02:42:16:42:00:01" > "$G/functions/rndis.usb0/dev_addr"
+  echo "02:42:16:42:00:02" > "$G/functions/rndis.usb0/host_addr"
+  echo "02:42:16:42:00:01" > "$G/functions/ncm.usb0/dev_addr"
+  echo "02:42:16:42:00:02" > "$G/functions/ncm.usb0/host_addr"
+  # c.1 RNDIS + ACM (Windows picks the first configuration)
+  mkdir -p "$G/configs/c.1/strings/0x409"
+  echo "RNDIS+ACM" > "$G/configs/c.1/strings/0x409/configuration"
+  echo 500 > "$G/configs/c.1/MaxPower"
+  ln -s "$G/functions/rndis.usb0" "$G/configs/c.1/"
+  ln -s "$G/functions/acm.GS0" "$G/configs/c.1/"
+  # c.2 NCM + ACM (Linux/macOS skip RNDIS and pick this)
+  mkdir -p "$G/configs/c.2/strings/0x409"
+  echo "NCM+ACM" > "$G/configs/c.2/strings/0x409/configuration"
+  echo 500 > "$G/configs/c.2/MaxPower"
+  ln -s "$G/functions/ncm.usb0" "$G/configs/c.2/"
+  ln -s "$G/functions/acm.GS0" "$G/configs/c.2/"
+  # MS OS descriptors so Windows binds RNDIS without an INF.
+  echo 1 > "$G/os_desc/use" 2>/dev/null || true
+  echo "MSFT100" > "$G/os_desc/qw_sign" 2>/dev/null || true
+  echo "RNDIS" > "$G/functions/rndis.usb0/os_desc/interface.rndis/compatible_id" 2>/dev/null || true
+  ln -s "$G/configs/c.1" "$G/os_desc/" 2>/dev/null || true
+fi
+# Bind (or rebind) UDC last.
+cur="$(cat "$G/UDC" 2>/dev/null || echo "")"
+if [ "$cur" != "$UDC" ]; then
+  [ -n "$cur" ] && echo "" > "$G/UDC" || true
+  echo "$UDC" > "$G/UDC"
+fi
+for i in $(seq 1 20); do ip link show usb0 >/dev/null 2>&1 && break; sleep 0.5; done
+if ip link show usb0 >/dev/null 2>&1; then
+  ip addr add 172.16.42.1/24 dev usb0 2>/dev/null || true
+  ip link set usb0 up
+else
+  log "usb0 did not appear (unplugged?); gadget bound and waiting"
+fi

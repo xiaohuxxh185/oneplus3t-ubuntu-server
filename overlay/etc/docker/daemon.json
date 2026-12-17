@@ -1,0 +1,12 @@
+{
+  "storage-driver": "overlay2",
+  "exec-opts": ["native.cgroupdriver=systemd"],
+  "log-driver": "json-file",
+  "log-opts": {"max-size": "5m", "max-file": "3", "compress": "true"},
+  "live-restore": true,
+  "iptables": true,
+  "ip6tables": false,
+  "registry-mirrors": ["https://docker.m.daocloud.io", "https://docker.nju.edu.cn"],
+  "default-address-pools": [{"base": "172.30.0.0/16", "size": 24}],
+  "max-concurrent-downloads": 2
+}

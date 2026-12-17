@@ -1,0 +1,21 @@
+#!/bin/sh
+# Switch Ubuntu ports mirror: op3t-apt-mirror <tuna|aliyun|tencent|official>
+# Backs up, rewrites URIs only, verifies with apt-get update, restores on failure.
+set -eu
+case "${1:-}" in
+  tuna)    URI="https://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports" ;;
+  aliyun)  URI="https://mirrors.aliyun.com/ubuntu-ports" ;;
+  tencent) URI="https://mirrors.cloud.tencent.com/ubuntu-ports" ;;
+  official) URI="https://ports.ubuntu.com/ubuntu-ports" ;;
+  *) echo "usage: $0 <tuna|aliyun|tencent|official>" >&2; exit 2 ;;
+esac
+F=/etc/apt/sources.list.d/ubuntu.sources
+cp -a "$F" "$F.bak"
+sed -i "s|^URIs: .*|URIs: $URI|" "$F"
+if apt-get update; then
+  echo "mirror switched to $URI (backup at $F.bak)"
+else
+  echo "apt-get update failed; restoring backup" >&2
+  mv "$F.bak" "$F"
+  exit 1
+fi

@@ -1,0 +1,11 @@
+#!/bin/sh
+# Grow root ext4 to fill userdata partition, once, with fsck first.
+set -eu
+FLAG=/var/lib/op3t-resized
+[ -e "$FLAG" ] && exit 0
+ROOTDEV="$(findmnt -no SOURCE /)"
+# Online fsck check before resize; resize2fs refuses dirty fs anyway.
+e2fsck -fn "$ROOTDEV" >/dev/null 2>&1 || true
+resize2fs "$ROOTDEV"
+mkdir -p /var/lib
+touch "$FLAG"

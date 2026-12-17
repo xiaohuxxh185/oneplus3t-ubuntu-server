@@ -1,0 +1,7 @@
+[Unit]
+Description=OP3T weekly maintenance (apt clean, docker prune, journal vacuum)
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/bin/sh -c "apt-get clean; docker image prune -f || true; journalctl --vacuum-size=128M || true"

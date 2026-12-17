@@ -1,0 +1,16 @@
+#!/bin/sh
+# Probe default route / DNS / tailscaled; escalate after repeated fails.
+set -u
+fail=0
+ip route show default | grep -q . || fail=1
+getent hosts mirrors.tuna.tsinghua.edu.cn >/dev/null 2>&1 || fail=1
+systemctl is-active --quiet tailscaled || fail=1
+if [ "$fail" -eq 0 ]; then rm -f /run/op3t-health-fails; exit 0; fi
+n=$(cat /run/op3t-health-fails 2>/dev/null || echo 0); n=$((n+1))
+echo "$n" > /run/op3t-health-fails
+logger -t op3t-healthcheck "probe failed ($n consecutive)"
+if [ "$n" -ge 3 ]; then
+  logger -t op3t-healthcheck "restarting NetworkManager and tailscaled"
+  systemctl restart NetworkManager tailscaled || true
+  rm -f /run/op3t-health-fails
+fi

@@ -1,0 +1,283 @@
+#!/usr/bin/python3
+"""First-boot extraction of device-specific firmware from this device's own
+modem partition (NON-HLOS FAT image, read-only):
+
+  - bdwlan30.bin        -> ath10k board-2.bin (via vendored ath10k-bdencoder)
+  - a530_zap split/merged -> qcom/msm8996/oneplus3t/a530_zap.mbn
+  - venus split/merged    -> qcom/msm8996/oneplus3t/venus.mbn
+
+The public image ships zero proprietary blobs. Each item is tracked
+independently; failure only warns (USB gadget SSH stays available) and
+never blocks boot. Idempotent; safe to re-run manually after fixing
+the modem partition. Generated files stay on this device only.
+"""
+import hashlib
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+STATE = Path("/var/lib/op3t-firmware")
+LOG = Path("/var/log/op3t-firmware-extract.log")
+BDENCODER = "/usr/local/libexec/ath10k-bdencoder"
+ATH_DIR = Path("/usr/lib/firmware/ath10k/QCA6174/hw3.0")
+QCOM_DIR = Path("/usr/lib/firmware/qcom/msm8996/oneplus3t")
+
+
+def log(msg):
+    line = f"op3t-firmware-extract: {msg}"
+    print(line, flush=True)
+    try:
+        LOG.parent.mkdir(parents=True, exist_ok=True)
+        with LOG.open("a") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+    subprocess.run(["logger", "-t", "op3t-firmware-extract", msg],
+                   check=False, capture_output=True)
+
+
+def sha256(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def find_modem_partition():
+    for base in ("/dev/disk/by-partlabel", "/dev/block/bootdevice/by-name",
+                 "/dev/block/by-name"):
+        for name in ("modem", "NON-HLOS", "non-hlos"):
+            p = Path(base) / name
+            if p.exists():
+                return str(p.resolve())
+    return None
+
+
+def list_fat(part):
+    """Recursive listing of the FAT image via mtools. Returns list of paths."""
+    env = dict(os.environ, MTOOLS_SKIP_CHECK="1")
+    out = subprocess.run(["mdir", "-i", part, "-/b", "::"],
+                         capture_output=True, text=True, env=env)
+    if out.returncode != 0:
+        log(f"mdir failed: {out.stderr.strip()[:300]}")
+        return []
+    paths = []
+    for line in out.stdout.splitlines():
+        line = line.strip()
+        if line.startswith("::"):
+            paths.append(line[2:].lstrip("/"))
+    return paths
+
+
+def copy_fat(part, src, dst):
+    env = dict(os.environ, MTOOLS_SKIP_CHECK="1")
+    r = subprocess.run(["mcopy", "-i", part, f"::{src}", str(dst)],
+                       capture_output=True, text=True, env=env)
+    return r.returncode == 0 and Path(dst).exists() and Path(dst).stat().st_size > 0
+
+
+def find_file(paths, patterns):
+    """First path whose basename matches any regex (case-insensitive)."""
+    for pat in patterns:
+        rx = re.compile(pat, re.I)
+        for p in paths:
+            if rx.fullmatch(Path(p).name):
+                return p
+    return None
+
+
+def pil_squash(mdt_path, out_path):
+    """Merge split PIL firmware (.mdt + .bXX segments) into one .mbn.
+    Equivalent to linux-msm pil-squasher: copy ELF+program headers from
+    the .mdt, then place each segment at its p_offset."""
+    mdt = Path(mdt_path).read_bytes()
+    if mdt[:4] != b"\x7fELF":
+        raise ValueError("not an ELF mdt")
+    is64 = mdt[4] == 2
+    if is64:
+        e_phoff = struct.unpack_from("<Q", mdt, 32)[0]
+        e_phentsize, e_phnum = struct.unpack_from("<HH", mdt, 54)
+    else:
+        e_phoff = struct.unpack_from("<I", mdt, 28)[0]
+        e_phentsize, e_phnum = struct.unpack_from("<HH", mdt, 42)
+    hdr_end = e_phoff + e_phentsize * e_phnum
+    segs = []
+    for i in range(e_phnum):
+        off = e_phoff + i * e_phentsize
+        if is64:
+            p_type, p_flags = struct.unpack_from("<II", mdt, off)
+            p_offset, _, _, p_filesz = struct.unpack_from("<QQQQ", mdt, off + 8)
+        else:
+            p_type, p_offset, _, _, p_filesz, _, p_flags = \
+                struct.unpack_from("<IIIIIII", mdt, off)
+        segs.append((p_type, p_flags, p_offset, p_filesz))
+    total = max([hdr_end] + [o + s for _, _, o, s in segs if s])
+    buf = bytearray(total)
+    buf[:hdr_end] = mdt[:hdr_end]
+    stem = str(mdt_path)[:-4]
+    for i, (p_type, p_flags, p_offset, p_filesz) in enumerate(segs):
+        if p_filesz == 0:
+            continue
+        seg_file = Path(f"{stem}.b{i:02d}")
+        if seg_file.exists():
+            data = seg_file.read_bytes()
+        elif p_offset + p_filesz <= len(mdt):
+            # Hash segment already inside the .mdt.
+            data = mdt[p_offset:p_offset + p_filesz]
+        else:
+            raise FileNotFoundError(f"missing segment {seg_file}")
+        buf[p_offset:p_offset + len(data)] = data[:p_filesz]
+    Path(out_path).write_bytes(bytes(buf))
+
+
+def board_names():
+    """Dynamic ath10k board names: subsystem IDs from sysfs, any name the
+    driver already asked for in dmesg, plus a generic PCI fallback."""
+    names = []
+    for dev in Path("/sys/bus/pci/devices").glob("*"):
+        try:
+            vendor = (dev / "vendor").read_text().strip().lower().replace("0x", "")
+            device = (dev / "device").read_text().strip().lower().replace("0x", "")
+            if vendor != "168c" or device != "003e":
+                continue
+            sv = (dev / "subsystem_vendor").read_text().strip().lower().replace("0x", "")
+            sd = (dev / "subsystem_device").read_text().strip().lower().replace("0x", "")
+            names.append(f"bus=pci,vendor=168c,device=003e,"
+                         f"subsystem-vendor={sv},subsystem-device={sd}")
+        except OSError:
+            continue
+    try:
+        dmesg = subprocess.run(["dmesg"], capture_output=True, text=True).stdout
+        for m in re.findall(r"bus=pci,[a-z0-9,=\-]+", dmesg):
+            if m not in names:
+                names.append(m)
+    except OSError:
+        pass
+    names.append("bus=pci,vendor=168c,device=003e")
+    # Deduplicate, keep order.
+    seen, out = set(), []
+    for n in names:
+        if n not in seen:
+            seen.add(n); out.append(n)
+    return out
+
+
+def atomic_install(src, dst):
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_suffix(dst.suffix + ".tmp")
+    shutil.copyfile(src, tmp)
+    os.replace(tmp, dst)
+
+
+def mark(item, ok, detail):
+    STATE.mkdir(parents=True, exist_ok=True)
+    (STATE / f"{item}.status").write_text(
+        f"{'ok' if ok else 'failed'} {detail}\n")
+    log(f"{item}: {'ok' if ok else 'FAILED'} {detail}")
+
+
+def already_done(item):
+    f = STATE / f"{item}.status"
+    return f.exists() and f.read_text().startswith("ok")
+
+
+def main():
+    force = "--force" in sys.argv
+    part = find_modem_partition()
+    if not part:
+        log("modem partition not found (by-partlabel/by-name); skipping")
+        for item in ("board-2", "a530_zap", "venus"):
+            if force or not already_done(item):
+                mark(item, False, "modem partition not found")
+        return 0
+    log(f"modem partition: {part} (read-only)")
+    paths = list_fat(part)
+    if not paths:
+        log("FAT listing empty; modem partition may not be a FAT image")
+        for item in ("board-2", "a530_zap", "venus"):
+            if force or not already_done(item):
+                mark(item, False, "FAT listing empty")
+        return 0
+    log(f"FAT entries: {len(paths)}")
+
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        # --- board-2.bin from bdwlan30.bin ---
+        if force or not already_done("board-2"):
+            try:
+                src = find_file(paths, [r"bdwlan30\.bin", r"bdwlan\.bin"])
+                if not src:
+                    raise FileNotFoundError("bdwlan30.bin not in modem FAT image")
+                local = td / "bdwlan30.bin"
+                if not copy_fat(part, src, local):
+                    raise OSError(f"mcopy failed for {src}")
+                names = board_names()
+                spec = td / "board-2.json"
+                spec.write_text(json.dumps(
+                    [{"names": names, "data": str(local)}]))
+                out = td / "board-2.bin"
+                r = subprocess.run([sys.executable, BDENCODER, "-c", str(spec),
+                                    "-o", str(out)],
+                                   capture_output=True, text=True)
+                if r.returncode != 0 or not out.exists():
+                    raise RuntimeError(f"bdencoder failed: {r.stderr.strip()[:300]}")
+                atomic_install(out, ATH_DIR / "board-2.bin")
+                # Remove generic board files so the custom one is unambiguous.
+                for generic in ("board-2.bin.zst", "board.bin.zst"):
+                    g = ATH_DIR / generic
+                    if g.exists():
+                        g.rename(g.with_suffix(".zst.disabled"))
+                mark("board-2", True,
+                     f"src={src} names={names} sha256={sha256(ATH_DIR / 'board-2.bin')}")
+                subprocess.run(["modprobe", "-r", "ath10k_pci"],
+                               check=False, capture_output=True)
+                subprocess.run(["modprobe", "ath10k_pci"],
+                               check=False, capture_output=True)
+            except Exception as e:  # noqa: BLE001 - warn, never block boot
+                mark("board-2", False, str(e))
+
+        # --- a530_zap / venus (merged .mbn/.elf or split .mdt+.bXX) ---
+        for item, pats, dst_name in (
+            ("a530_zap",
+             [r"a530_zap.*\.mbn", r"a530_zap.*\.elf", r"a530_zap.*\.mdt"],
+             "a530_zap.mbn"),
+            ("venus",
+             [r"venus\.mbn", r"venus\.elf", r"venus\.mdt"],
+             "venus.mbn"),
+        ):
+            if not force and already_done(item):
+                continue
+            try:
+                src = find_file(paths, pats)
+                if not src:
+                    raise FileNotFoundError(f"{item} not in modem FAT image")
+                local = td / Path(src).name
+                if not copy_fat(part, src, local):
+                    raise OSError(f"mcopy failed for {src}")
+                out = td / dst_name
+                if src.lower().endswith(".mdt"):
+                    # Fetch sibling segments, then squash.
+                    stem = src[:-4]
+                    for p in paths:
+                        if re.fullmatch(re.escape(stem) + r"\.b\d+", p, re.I):
+                            copy_fat(part, p, td / Path(p).name)
+                    pil_squash(local, out)
+                else:
+                    shutil.copyfile(local, out)
+                atomic_install(out, QCOM_DIR / dst_name)
+                mark(item, True,
+                     f"src={src} sha256={sha256(QCOM_DIR / dst_name)}")
+            except Exception as e:  # noqa: BLE001
+                mark(item, False, str(e))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

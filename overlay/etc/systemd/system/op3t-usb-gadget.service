@@ -1,0 +1,9 @@
+[Unit]
+Description=USB gadget ethernet (172.16.42.1)
+After=local-fs.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/op3t-usb-gadget
+[Install]
+WantedBy=multi-user.target

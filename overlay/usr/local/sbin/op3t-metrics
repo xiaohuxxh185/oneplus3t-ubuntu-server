@@ -1,0 +1,11 @@
+#!/bin/sh
+soc=$(cat /sys/class/power_supply/bq27541-0/capacity 2>/dev/null || echo "?")
+cur=$(cat /sys/class/power_supply/bq27541-0/current_now 2>/dev/null || echo "?")
+btemp=$(cat /sys/class/power_supply/bq27541-0/temp 2>/dev/null || echo "?")
+temp="?"
+for z in /sys/class/thermal/thermal_zone*/temp; do
+  [ -r "$z" ] && temp=$(cat "$z") && break
+done
+mem=$(free -m | awk '/^Mem:/{print $3"/"$2"MB"}')
+disk=$(df -h / | awk 'NR==2{print $5}')
+logger -t op3t-metrics "soc=${soc}% cur=${cur}uA batt_temp=${btemp} cpu_temp=${temp} mem=${mem} disk=${disk}"

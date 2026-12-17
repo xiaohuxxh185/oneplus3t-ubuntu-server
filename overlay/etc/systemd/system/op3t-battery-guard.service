@@ -1,0 +1,9 @@
+[Unit]
+Description=Hold battery near target charge for 24/7 plugged-in use
+After=multi-user.target
+[Service]
+ExecStart=/usr/local/sbin/op3t-battery-guard
+Restart=always
+RestartSec=10
+[Install]
+WantedBy=multi-user.target

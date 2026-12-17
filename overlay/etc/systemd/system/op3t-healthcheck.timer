@@ -1,0 +1,7 @@
+[Unit]
+Description=OP3T network health probe timer
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,61 @@
+#!/bin/sh
+# Hold battery near TARGET% by nudging USB input current limit so net
+# battery current approaches the setpoint. Nodes (mainline msm8996):
+#   /sys/class/power_supply/qcom-smbchg-usb/input_current_limit (write, uA)
+#   /sys/class/power_supply/qcom-smbchg-usb/online (read)
+#   /sys/class/power_supply/bq27541-0/{capacity,current_now,temp} (read)
+# ICL readback is unreliable; close the loop on current_now.
+# Additions over the arttttt original: online gating, temperature
+# derating, SOC drift / sensor-failure alarms via journal.
+set -u
+[ -r /etc/default/op3t-battery-guard ] && . /etc/default/op3t-battery-guard
+: "${TARGET:=50}" : "${KP_UA:=40000}" : "${SP_MAX:=900000}"
+: "${TOL_UA:=50000}" : "${STEP_UA:=80000}" : "${ICL_MAX:=1500000}"
+: "${INTERVAL:=20}" : "${TEMP_WARN:=350}" : "${TEMP_DERATE:=450}"
+: "${SOC_DRIFT_WARN:=10}"
+PS=/sys/class/power_supply
+ICL=$PS/qcom-smbchg-usb/input_current_limit
+ONLINE=$PS/qcom-smbchg-usb/online
+CAP=$PS/bq27541-0/capacity
+CUR=$PS/bq27541-0/current_now
+TEMP=$PS/bq27541-0/temp
+clamp() { v=$1; [ "$v" -lt "$2" ] && v=$2; [ "$v" -gt "$3" ] && v=$3; echo "$v"; }
+log() { logger -t op3t-battery-guard "$*" 2>/dev/null || echo "op3t-battery-guard: $*" >&2; }
+icl=300000; drift_ticks=0; sensor_fail=0
+while :; do
+  online=$(cat "$ONLINE" 2>/dev/null || echo 0)
+  soc=$(cat "$CAP" 2>/dev/null || echo "")
+  cur=$(cat "$CUR" 2>/dev/null || echo "")
+  temp=$(cat "$TEMP" 2>/dev/null || echo "")
+  if [ -z "$soc" ] || [ -z "$cur" ]; then
+    sensor_fail=$((sensor_fail + 1))
+    [ "$sensor_fail" -eq 30 ] && log "ALARM: bq27541 capacity/current_now unreadable for 30 ticks; holding ICL at 500mA"
+    [ "$online" = "1" ] && echo 500000 > "$ICL" 2>/dev/null
+    sleep "$INTERVAL"; continue
+  fi
+  sensor_fail=0
+  if [ "$online" != "1" ]; then
+    icl=300000; sleep "$INTERVAL"; continue
+  fi
+  icl_cap=$ICL_MAX
+  if [ -n "$temp" ] && [ "$temp" -gt "$TEMP_DERATE" ]; then
+    icl_cap=500000
+    log "battery temp ${temp} (0.1C) above derate threshold; ICL capped at 500mA"
+  elif [ -n "$temp" ] && [ "$temp" -gt "$TEMP_WARN" ]; then
+    log "battery temp ${temp} (0.1C) above warn threshold"
+  fi
+  drift=$((soc - TARGET)); [ "$drift" -lt 0 ] && drift=$((-drift))
+  if [ "$drift" -gt "$SOC_DRIFT_WARN" ]; then
+    drift_ticks=$((drift_ticks + 1))
+    [ "$drift_ticks" -eq 90 ] && log "ALARM: SOC ${soc}% drifted >${SOC_DRIFT_WARN}% from target ${TARGET}% while plugged in; check charger/cable/cell"
+  else
+    drift_ticks=0
+  fi
+  sp=$(clamp $(( (TARGET - soc) * KP_UA )) $(( -SP_MAX )) "$SP_MAX")
+  diff=$(( cur - sp ))
+  if   [ "$diff" -lt $(( -TOL_UA )) ]; then icl=$(( icl + STEP_UA ))
+  elif [ "$diff" -gt "$TOL_UA" ];      then icl=$(( icl - STEP_UA )); fi
+  icl=$(clamp "$icl" 0 "$icl_cap")
+  echo "$icl" > "$ICL" 2>/dev/null || true
+  sleep "$INTERVAL"
+done

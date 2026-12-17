@@ -1,0 +1,24 @@
+# Vendored base kernel config
+
+Source: arttttt/oneplus3t-pmos-server (the实机 pmOS server build for this
+exact device/kernel line)
+Path: build/aports/linux-op3t/config-op3t.aarch64
+Repo: https://github.com/arttttt/oneplus3t-pmos-server
+Commit at vendoring: c759f298dc57ab20abeab7ff65a75efb820f7697
+Fetched: 2026-12-17 (raw at pinned commit, hash re-verified)
+Config header: Linux/arm64 6.12.95, LOCALVERSION="-msm8996"
+sha256: 0bc447e0376f27442dc6d89dd701eca5aa66c372ea52403bb4b7ac465c3aa628
+Lines: 8152
+
+Why this base: it matches the pinned kernel (arttttt/linux-op3t
+op3t/6.12-cluster-idle @ 492a5cd37fb962aa47824d565d70ea16e92a10a8,
+6.12.95) exactly, including ARM_PSCI_CPUIDLE and the cluster/system
+idle setup. The pmaports config-postmarketos-qcom-msm8996.aarch64 was
+also located (moved to device/archived after the postmarketOS -> Nura
+rename; main @ 43101b34b6a135eed4705e1b23925852ab85cff7, sha256
+826a51a3e60f39b92e919cdf2c451ee45ff909e046d65a52f3533fa150ad68c7) but
+it is a 6.19.5 config; using it on 6.12 invites symbol drift, so it is
+kept only as a documented fallback reference, not vendored.
+
+Use: copied to .config, config/kernel-fragment.config merged,
+`make olddefconfig`, then every fragment symbol asserted y/m.

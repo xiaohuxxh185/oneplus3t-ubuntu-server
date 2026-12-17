@@ -1,0 +1,231 @@
+#!/usr/bin/env bash
+# Build Ubuntu 24.04 arm64 rootfs image + boot images for OnePlus 3T.
+# Inputs:  out/kernel/ (from build-kernel.sh or downloaded artifact)
+#          env SSH_PUBLIC_KEY (public key only, injected for user ubuntu;
+#          required -- an image without first-login key is a brick)
+# Outputs: out/image/{combined-boot-*.img,rootfs.ext4.zst.part-*,
+#          build-manifest.json,sha256sums}
+# Must run as root (chroot). Native arm64 host.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+# shellcheck disable=SC1091
+source config/build.env
+
+[ "$(id -u)" -eq 0 ] || { echo "must run as root" >&2; exit 1; }
+[ "$(uname -m)" = "aarch64" ] || { echo "must run on arm64 (native runner)" >&2; exit 1; }
+[ -n "${SSH_PUBLIC_KEY:-}" ] || {
+  echo "ERROR: SSH_PUBLIC_KEY empty; refusing to build an image with no first-login key" >&2
+  echo "Set the SSH_PUBLIC_KEY repository variable (public key only)." >&2; exit 1; }
+
+KDIR="$PWD/out/kernel"
+OUT="$PWD/out/image"
+WORK="${WORK:-$PWD/work}"
+ROOTFS="$WORK/rootfs"
+mkdir -p "$OUT" "$WORK"
+[ -f "$KDIR/Image.gz" ] && [ -f "$KDIR/modules.tar.zst" ] || {
+  echo "kernel artifacts missing in $KDIR; run build-kernel first" >&2; exit 1; }
+KREL="$(cat "$KDIR/kernel-release.txt")"
+KCOMMIT="$(cat "$KDIR/kernel-commit.txt" 2>/dev/null || echo unknown)"
+[ "$KCOMMIT" = "$KERNEL_COMMIT" ] || {
+  echo "ERROR: kernel artifact commit $KCOMMIT != pinned $KERNEL_COMMIT" >&2; exit 1; }
+case "$KREL" in *"$KERNEL_LOCALVERSION") ;; *)
+  echo "ERROR: kernel release $KREL lacks $KERNEL_LOCALVERSION" >&2; exit 1 ;; esac
+echo "kernel release: $KREL (commit $KCOMMIT)"
+BUILD_ID="${KCOMMIT:0:12}-$(date -u +%Y%m%d%H%M%S)"
+echo "build id: $BUILD_ID"
+
+# --- 1. mmdebstrap base system (build-time official ports, all pockets) ---
+rm -rf "$ROOTFS"
+PKGS="systemd,systemd-sysv,systemd-resolved,systemd-timesyncd,systemd-zram-generator,udev,dbus,openssh-server,network-manager,wpasupplicant,wireless-regdb,iw,iproute2,iputils-ping,curl,ca-certificates,gnupg,sudo,locales,tzdata,kmod,initramfs-tools,e2fsprogs,nftables,iptables,apparmor,fake-hwclock,unattended-upgrades,python3,mtools,zstd,linux-firmware-qualcomm-wireless,linux-firmware-qualcomm-graphics,libgl1-mesa-dri,libegl-mesa0,libegl1,libgles2,libgbm1,mesa-utils,ffmpeg,v4l-utils,gstreamer1.0-tools,gstreamer1.0-plugins-good,qrtr-tools,libqrtr1,rmtfs,tqftpserv,protection-domain-mapper,pciutils,usbutils"
+mmdebstrap \
+  --architectures=arm64 \
+  --variant=minbase \
+  --components=main,restricted,universe,multiverse \
+  --include="$PKGS" \
+  "$UBUNTU_SUITE" "$ROOTFS" \
+  "deb $UBUNTU_BUILD_MIRROR $UBUNTU_SUITE main restricted universe multiverse" \
+  "deb $UBUNTU_BUILD_MIRROR $UBUNTU_SUITE-updates main restricted universe multiverse" \
+  "deb $UBUNTU_BUILD_MIRROR $UBUNTU_SUITE-security main restricted universe multiverse" \
+  "deb $UBUNTU_BUILD_MIRROR $UBUNTU_SUITE-backports main restricted universe multiverse"
+
+# --- 2. chroot: docker + tailscale, user, services ---
+mount -t proc proc "$ROOTFS/proc"
+mount -t sysfs sys "$ROOTFS/sys"
+mount --bind /dev "$ROOTFS/dev"
+cleanup() { umount "$ROOTFS/dev" "$ROOTFS/sys" "$ROOTFS/proc" 2>/dev/null || true; }
+trap cleanup EXIT
+cp /etc/resolv.conf "$ROOTFS/etc/resolv.conf"
+
+install -d -m 0755 "$ROOTFS/usr/share/keyrings"
+curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg \
+  -o "$ROOTFS/usr/share/keyrings/tailscale-archive-keyring.gpg"
+curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/noble.tailscale-keyring.list \
+  -o "$ROOTFS/etc/apt/sources.list.d/tailscale.list"
+
+chroot "$ROOTFS" /bin/bash -euo pipefail <<'CHROOT'
+export DEBIAN_FRONTEND=noninteractive
+apt-get update
+apt-get install -y --no-install-recommends docker.io docker-compose-v2 tailscale
+apt-get clean
+rm -rf /var/lib/apt/lists/*
+id ubuntu >/dev/null 2>&1 || useradd -m -s /bin/bash -G sudo,docker ubuntu
+passwd -l ubuntu
+passwd -l root
+echo op3t > /etc/hostname
+systemctl enable ssh NetworkManager docker tailscaled systemd-timesyncd \
+  systemd-resolved fake-hwclock systemd-time-wait-sync fstrim.timer \
+  nftables systemd-oomd
+# Baseband experiment packages: installed but masked (default disabled).
+for u in rmtfs.service tqftpserv.service pd-mapper.service qrtr-ns.service; do
+  systemctl mask "$u" 2>/dev/null || true
+done
+CHROOT
+
+# --- 3. overlay FIRST, then inject key (overlay must not clobber it) ---
+cp -a overlay/. "$ROOTFS/"
+# Mask sleep targets in the image (symlinks cannot live in the repo
+# snapshot): headless server must never suspend and drop WiFi.
+for u in sleep.target suspend.target hibernate.target hybrid-sleep.target; do
+  ln -sf /dev/null "$ROOTFS/etc/systemd/system/$u"
+done
+chmod +x "$ROOTFS"/usr/local/sbin/* "$ROOTFS"/usr/local/libexec/* 2>/dev/null || true
+install -d -m 0700 -o 1000 -g 1000 "$ROOTFS/home/$USERNAME_DEFAULT/.ssh"
+printf '%s\n' "$SSH_PUBLIC_KEY" > "$ROOTFS/home/$USERNAME_DEFAULT/.ssh/authorized_keys"
+chmod 0600 "$ROOTFS/home/$USERNAME_DEFAULT/.ssh/authorized_keys"
+chown 1000:1000 "$ROOTFS/home/$USERNAME_DEFAULT/.ssh/authorized_keys"
+[ -s "$ROOTFS/home/$USERNAME_DEFAULT/.ssh/authorized_keys" ] || {
+  echo "ERROR: authorized_keys injection failed" >&2; exit 1; }
+
+# --- 4. kernel modules + standard firmware ---
+tar --zstd -xf "$KDIR/modules.tar.zst" -C "$ROOTFS"
+[ -d "$ROOTFS/lib/modules/$KREL" ] || { echo "modules dir mismatch for $KREL" >&2; exit 1; }
+bash scripts/fetch-firmware.sh "$ROOTFS"
+
+# --- 5. enable op3t services, identity hygiene ---
+chroot "$ROOTFS" systemctl enable \
+  op3t-usb-gadget.service op3t-battery-guard.service \
+  op3t-firstboot-resize.service op3t-firmware-extract.service \
+  op3t-healthcheck.timer op3t-metrics.timer op3t-maint.timer \
+  serial-getty@ttyGS0.service
+# No baked identity: host keys + machine-id generated on first boot.
+rm -f "$ROOTFS"/etc/ssh/ssh_host_*
+: > "$ROOTFS/etc/machine-id"
+rm -f "$ROOTFS/var/lib/dbus/machine-id"
+ln -sf /run/systemd/resolve/stub-resolv.conf "$ROOTFS/etc/resolv.conf"
+echo "$BUILD_ID" > "$ROOTFS/etc/op3t-build-id"
+# Assertions: no host key, empty machine-id, runtime sources = TUNA ports.
+if ls "$ROOTFS"/etc/ssh/ssh_host_* >/dev/null 2>&1; then
+  echo "ERROR: SSH host key baked into image" >&2; exit 1; fi
+[ ! -s "$ROOTFS/etc/machine-id" ] || { echo "ERROR: machine-id baked" >&2; exit 1; }
+grep -q "mirrors.tuna.tsinghua.edu.cn/ubuntu-ports" \
+  "$ROOTFS/etc/apt/sources.list.d/ubuntu.sources" \
+  || { echo "ERROR: runtime apt source is not TUNA ubuntu-ports" >&2; exit 1; }
+for pocket in noble noble-updates noble-security noble-backports; do
+  grep -qw "$pocket" "$ROOTFS/etc/apt/sources.list.d/ubuntu.sources" \
+    || { echo "ERROR: apt pocket $pocket missing" >&2; exit 1; }
+done
+if chroot "$ROOTFS" dpkg -l snapd cloud-init 2>/dev/null | grep -q '^ii'; then
+  echo "ERROR: snapd/cloud-init present" >&2; exit 1; fi
+chroot "$ROOTFS" dpkg -l > "$OUT/dpkg-list.txt" || true
+
+# --- 6. initramfs (slim: MODULES=list) ---
+cat > "$ROOTFS/etc/initramfs-tools/initramfs.conf" <<'EOF'
+MODULES=list
+BUSYBOX=auto
+COMPRESS=zstd
+EOF
+cat > "$ROOTFS/etc/initramfs-tools/modules" <<'EOF'
+ext4
+ufs_qcom
+phy_qcom_ufs
+dwc3
+dwc3_qcom
+phy_qcom_qusb2
+extcon_usbc_fusb301
+usb_f_ecm
+usb_f_rndis
+usb_f_ncm
+usb_f_acm
+libcomposite
+configfs
+ath10k_pci
+ath10k_core
+cfg80211
+mac80211
+EOF
+chroot "$ROOTFS" update-initramfs -c -k "$KREL"
+INITRD="$ROOTFS/boot/initrd.img-$KREL"
+[ -f "$INITRD" ] || { echo "initramfs not generated" >&2; exit 1; }
+lsinitramfs "$INITRD" > "$OUT/initramfs-contents.txt" 2>/dev/null || true
+INITRD_SIZE="$(stat -c%s "$INITRD")"
+echo "initramfs: $INITRD_SIZE bytes (gate $GATE_INITRAMFS_MAX)"
+[ "$INITRD_SIZE" -le "$GATE_INITRAMFS_MAX" ] || {
+  echo "ERROR: initramfs exceeds 16MiB gate" >&2; exit 1; }
+
+cleanup; trap - EXIT
+
+# --- 7. boot.img per DTB variant + combined lk2nd image ---
+shopt -s nullglob
+dtbs=("$KDIR"/*oneplus3t*.dtb)
+[ "${#dtbs[@]}" -gt 0 ] || { echo "no DTB in $KDIR" >&2; exit 1; }
+curl -fsSL "$LK2ND_URL" -o "$WORK/lk2nd-msm8996.img"
+if [ -n "$LK2ND_SHA256" ]; then
+  echo "$LK2ND_SHA256  $WORK/lk2nd-msm8996.img" | sha256sum -c - \
+    || { echo "ERROR: lk2nd sha256 mismatch" >&2; exit 1; }
+else
+  echo "WARN: LK2ND_SHA256 not pinned; actual: $(sha256sum "$WORK/lk2nd-msm8996.img" | cut -d' ' -f1)" >&2
+fi
+KERNEL_SIZE="$(stat -c%s "$KDIR/Image.gz")"
+for dtb in "${dtbs[@]}"; do
+  name="$(basename "$dtb" .dtb)"
+  cat "$KDIR/Image.gz" "$dtb" > "$WORK/Image.gz-dtb"
+  DECOMP=$((KERNEL_SIZE + INITRD_SIZE + $(stat -c%s "$dtb")))
+  [ "$DECOMP" -le "$GATE_DECOMPRESSED_MAX" ] || {
+    echo "ERROR: decompressed sum $DECOMP exceeds 50MiB gate for $name" >&2; exit 1; }
+  mkbootimg \
+    --kernel "$WORK/Image.gz-dtb" \
+    --ramdisk "$INITRD" \
+    --base "$BOOT_BASE" \
+    --pagesize "$BOOT_PAGESIZE" \
+    --kernel_offset "$BOOT_KERNEL_OFFSET" \
+    --ramdisk_offset "$BOOT_RAMDISK_OFFSET" \
+    --tags_offset "$BOOT_TAGS_OFFSET" \
+    --header_version "$BOOT_HEADER_VERSION" \
+    --cmdline "$KERNEL_CMDLINE" \
+    --output "$OUT/boot-$name.img"
+  dd if="$WORK/lk2nd-msm8996.img" of="$OUT/combined-boot-$name.img" \
+     bs="${LK2ND_OFFSET_KIB}k" conv=sync status=none
+  cat "$OUT/boot-$name.img" >> "$OUT/combined-boot-$name.img"
+  magic="$(dd if="$OUT/combined-boot-$name.img" bs=1 skip=$((LK2ND_OFFSET_KIB*1024)) count=8 status=none)"
+  [ "$magic" = "ANDROID!" ] || { echo "combined image magic check failed for $name" >&2; exit 1; }
+  COMBINED_SIZE="$(stat -c%s "$OUT/combined-boot-$name.img")"
+  echo "combined-boot-$name.img: $COMBINED_SIZE bytes (gate $GATE_COMBINED_MAX)"
+  [ "$COMBINED_SIZE" -le "$GATE_COMBINED_MAX" ] || {
+    echo "ERROR: combined boot exceeds 60MiB gate for $name" >&2; exit 1; }
+done
+
+# --- 8. ext4 rootfs image (single fs on userdata, block 4096) ---
+IMG="$WORK/rootfs.ext4"
+rm -f "$IMG"
+truncate -s "${ROOTFS_SIZE_MIB}M" "$IMG"
+mke2fs -t ext4 -b "$ROOTFS_BLOCK_SIZE" -L ubuntu-rootfs -d "$ROOTFS" -F "$IMG"
+debugfs -R "ls /" "$IMG" 2>/dev/null | grep -q etc || {
+  echo "ERROR: rootfs image looks empty" >&2; exit 1; }
+e2fsck -fn "$IMG" >/dev/null || { echo "ERROR: e2fsck failed on rootfs image" >&2; exit 1; }
+
+zstd -T0 -19 --rm -o "$WORK/rootfs.ext4.zst" "$IMG"
+split -b "${IMAGE_SPLIT_MIB}M" -d -a 2 "$WORK/rootfs.ext4.zst" "$OUT/rootfs.ext4.zst.part-"
+rm -f "$WORK/rootfs.ext4.zst"
+
+python3 - "$OUT" "$KERNEL_COMMIT" "$KREL" "$BUILD_ID" <<'PYEOF'
+import hashlib, json, pathlib, sys
+out = pathlib.Path(sys.argv[1])
+files = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+         for p in sorted(out.iterdir())
+         if p.is_file() and p.name not in ("build-manifest.json", "sha256sums")}
+(out / "build-manifest.json").write_text(json.dumps(
+    {"kernel_commit": sys.argv[2], "kernel_release": sys.argv[3],
+     "build_id": sys.argv[4], "files": files}, indent=2) + "\n")
+PYEOF
+(cd "$OUT" && sha256sum ./* > sha256sums)
+ls -lh "$OUT"
