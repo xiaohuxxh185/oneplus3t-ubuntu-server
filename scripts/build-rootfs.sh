@@ -43,7 +43,15 @@ rm -rf "$ROOTFS"
 # NOTE: --variant=minbase installs only Priority:required packages;
 # apt is Priority:important and is NOT pulled in by the packages below,
 # so it must be named explicitly or the chroot apt-get step fails (127).
-PKGS="apt,apt-utils,systemd,systemd-sysv,systemd-resolved,systemd-timesyncd,systemd-zram-generator,udev,dbus,openssh-server,network-manager,wpasupplicant,wireless-regdb,iw,iproute2,iputils-ping,curl,ca-certificates,gnupg,sudo,locales,tzdata,kmod,initramfs-tools,e2fsprogs,nftables,iptables,apparmor,fake-hwclock,unattended-upgrades,python3,mtools,zstd,linux-firmware-qualcomm-wireless,linux-firmware-qualcomm-graphics,libgl1-mesa-dri,libegl-mesa0,libegl1,libgles2,libgbm1,mesa-utils,ffmpeg,v4l-utils,gstreamer1.0-tools,gstreamer1.0-plugins-good,qrtr-tools,libqrtr1,rmtfs,tqftpserv,protection-domain-mapper,pciutils,usbutils"
+# systemd-oomd is likewise a separate package (not part of systemd);
+# without it "systemctl enable systemd-oomd" fails "unit does not exist".
+# Enable-list audit (unit -> package): ssh->openssh-server,
+# NetworkManager->network-manager, docker->docker.io (chroot install),
+# tailscaled->tailscale (chroot install), systemd-timesyncd/resolved/
+# oomd->same-name packages, fake-hwclock-*->fake-hwclock,
+# systemd-time-wait-sync->systemd, fstrim.timer->util-linux (required,
+# in minbase), nftables->nftables.
+PKGS="apt,apt-utils,systemd,systemd-sysv,systemd-resolved,systemd-timesyncd,systemd-oomd,systemd-zram-generator,udev,dbus,openssh-server,network-manager,wpasupplicant,wireless-regdb,iw,iproute2,iputils-ping,curl,ca-certificates,gnupg,sudo,locales,tzdata,kmod,initramfs-tools,e2fsprogs,nftables,iptables,apparmor,fake-hwclock,unattended-upgrades,python3,mtools,zstd,linux-firmware-qualcomm-wireless,linux-firmware-qualcomm-graphics,libgl1-mesa-dri,libegl-mesa0,libegl1,libgles2,libgbm1,mesa-utils,ffmpeg,v4l-utils,gstreamer1.0-tools,gstreamer1.0-plugins-good,qrtr-tools,libqrtr1,rmtfs,tqftpserv,protection-domain-mapper,pciutils,usbutils"
 mmdebstrap \
   --architectures=arm64 \
   --variant=minbase \
