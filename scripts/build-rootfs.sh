@@ -4,6 +4,8 @@
 #          env SSH_PASSWORD_HASH (sha512crypt hash from GitHub Secret,
 #          required; plaintext never enters repo or logs)
 #          env SSH_PUBLIC_KEY (optional public key for user ubuntu)
+#          env WIFI_PSK (WPA-PSK for WIFI_SSID from GitHub Secret,
+#          required; first boot must auto-connect, no computer handy)
 # Outputs: out/image/{combined-boot-*.img,rootfs.ext4.zst.part-*,
 #          build-manifest.json,sha256sums}
 # Must run as root (chroot). Native arm64 host.
@@ -20,6 +22,10 @@ source config/build.env
 case "$SSH_PASSWORD_HASH" in '$6$'*) ;; *)
   echo "ERROR: SSH_PASSWORD_HASH is not a sha512crypt hash" >&2; exit 1 ;; esac
 export SSH_PASSWORD_HASH
+[ -n "${WIFI_PSK:-}" ] || {
+  echo "ERROR: WIFI_PSK empty; final image must auto-connect WiFi on first boot" >&2
+  echo "Set the WIFI_PSK repository secret (WPA-PSK for $WIFI_SSID)." >&2; exit 1; }
+export WIFI_PSK
 
 KDIR="$PWD/out/kernel"
 OUT="$PWD/out/image"
@@ -158,6 +164,59 @@ grep -q '^PasswordAuthentication yes' "$ROOTFS/etc/ssh/sshd_config.d/10-op3t.con
   echo "ERROR: password authentication not enabled in overlay" >&2; exit 1; }
 grep -q '^ubuntu:\$6\$' "$ROOTFS/etc/shadow" || {
   echo "ERROR: ubuntu password hash not set in shadow" >&2; exit 1; }
+# First-boot WiFi auto-connect: NM keyfile for the preferred SSID.
+# PSK arrives only via WIFI_PSK secret env; never printed, never in repo.
+# Written by python from env so the value never appears in argv or logs.
+install -d -m 0700 "$ROOTFS/etc/NetworkManager/system-connections"
+WIFI_KEYFILE="$ROOTFS/etc/NetworkManager/system-connections/op3t-wifi.nmconnection"
+ROOTFS="$ROOTFS" WIFI_SSID="$WIFI_SSID" \
+  WIFI_AUTOCONNECT_PRIORITY="$WIFI_AUTOCONNECT_PRIORITY" python3 - <<'PYEOF'
+import os, pathlib, uuid
+ssid = os.environ["WIFI_SSID"]
+psk = os.environ["WIFI_PSK"]
+prio = os.environ["WIFI_AUTOCONNECT_PRIORITY"]
+uid = uuid.uuid5(uuid.NAMESPACE_URL, "op3t-wifi:" + ssid)
+path = pathlib.Path(os.environ["ROOTFS"]) / \
+    "etc/NetworkManager/system-connections/op3t-wifi.nmconnection"
+content = f"""[connection]
+id=op3t-wifi
+uuid={uid}
+type=wifi
+autoconnect=true
+autoconnect-priority={prio}
+
+[wifi]
+mode=infrastructure
+ssid={ssid}
+
+[wifi-security]
+key-mgmt=wpa-psk
+psk={psk}
+
+[ipv4]
+method=auto
+
+[ipv6]
+method=auto
+addr-gen-mode=default
+"""
+fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f:
+    f.write(content)
+os.chmod(path, 0o600)
+PYEOF
+[ -f "$WIFI_KEYFILE" ] || { echo "ERROR: WiFi keyfile not generated" >&2; exit 1; }
+[ "$(stat -c%a "$WIFI_KEYFILE")" = "600" ] || {
+  echo "ERROR: WiFi keyfile permissions not 600" >&2; exit 1; }
+grep -q "^ssid=$WIFI_SSID\$" "$WIFI_KEYFILE" || {
+  echo "ERROR: WiFi keyfile SSID mismatch" >&2; exit 1; }
+grep -q '^autoconnect=true' "$WIFI_KEYFILE" || {
+  echo "ERROR: WiFi keyfile autoconnect not true" >&2; exit 1; }
+grep -q "^autoconnect-priority=$WIFI_AUTOCONNECT_PRIORITY\$" "$WIFI_KEYFILE" || {
+  echo "ERROR: WiFi keyfile priority mismatch" >&2; exit 1; }
+grep -q '^psk=.' "$WIFI_KEYFILE" || {
+  echo "ERROR: WiFi keyfile PSK missing" >&2; exit 1; }
+echo "WiFi keyfile generated for SSID $WIFI_SSID (autoconnect, priority $WIFI_AUTOCONNECT_PRIORITY)"
 
 # --- 4. kernel modules + standard firmware ---
 tar --zstd -xf "$KDIR/modules.tar.zst" -C "$ROOTFS"
