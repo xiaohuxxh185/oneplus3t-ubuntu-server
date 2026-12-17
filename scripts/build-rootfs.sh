@@ -144,6 +144,8 @@ for u in sleep.target suspend.target hibernate.target hybrid-sleep.target; do
   ln -sf /dev/null "$ROOTFS/etc/systemd/system/$u"
 done
 chmod +x "$ROOTFS"/usr/local/sbin/* "$ROOTFS"/usr/local/libexec/* 2>/dev/null || true
+chmod +x "$ROOTFS"/etc/initramfs-tools/hooks/* \
+  "$ROOTFS"/etc/initramfs-tools/scripts/init-premount/* 2>/dev/null || true
 if [ -n "${SSH_PUBLIC_KEY:-}" ]; then
   install -d -m 0700 -o 1000 -g 1000 "$ROOTFS/home/$USERNAME_DEFAULT/.ssh"
   printf '%s\n' "$SSH_PUBLIC_KEY" > "$ROOTFS/home/$USERNAME_DEFAULT/.ssh/authorized_keys"
