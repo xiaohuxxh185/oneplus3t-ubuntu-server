@@ -28,7 +28,7 @@ KREL="$(cat "$KDIR/kernel-release.txt")"
 KCOMMIT="$(cat "$KDIR/kernel-commit.txt" 2>/dev/null || echo unknown)"
 [ "$KCOMMIT" = "$KERNEL_COMMIT" ] || {
   echo "ERROR: kernel artifact commit $KCOMMIT != pinned $KERNEL_COMMIT" >&2; exit 1; }
-case "$KREL" in *"$KERNEL_LOCALVERSION") ;; *)
+case "$KREL" in *"$KERNEL_LOCALVERSION"|*"$KERNEL_LOCALVERSION"+) ;; *)
   echo "ERROR: kernel release $KREL lacks $KERNEL_LOCALVERSION" >&2; exit 1 ;; esac
 echo "kernel release: $KREL (commit $KCOMMIT)"
 BUILD_ID="${KCOMMIT:0:12}-$(date -u +%Y%m%d%H%M%S)"

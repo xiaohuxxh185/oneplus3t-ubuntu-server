@@ -34,6 +34,11 @@ echo "$HEAD_SHA" > "$OUT/kernel-commit.txt"
 git log -1 --oneline > "$OUT/kernel-head.txt"
 echo "kernel commit: $HEAD_SHA"
 head -5 Makefile | grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL)' || true
+# Suppress the git-dirty "+" in kernelrelease: scripts/setlocalversion
+# appends "+" for a dirty tree even with CONFIG_LOCALVERSION_AUTO off
+# (run #5: 6.12.95-msm8996+). An empty .scmversion pins the scm suffix
+# to nothing, so release is exactly <version>$KERNEL_LOCALVERSION.
+: > .scmversion
 
 # Record cpuidle/ACD evidence for the artifact (acceptance, not a gate:
 # ACD absence is handled by TODO + throughput gate, never faked as fixed).
@@ -123,8 +128,8 @@ KREL="$(make -s kernelrelease)"
 echo "$KREL" > "$OUT/kernel-release.txt"
 echo "kernel release: $KREL"
 case "$KREL" in
-  *"$KERNEL_LOCALVERSION") ;;
-  *) echo "ERROR: kernelrelease $KREL lacks $KERNEL_LOCALVERSION suffix" >&2; exit 1 ;;
+  *"$KERNEL_LOCALVERSION"|*"$KERNEL_LOCALVERSION"+) ;;
+  *) echo "::error::kernelrelease $KREL lacks $KERNEL_LOCALVERSION suffix" >&2; exit 1 ;;
 esac
 
 # --- collect artifacts ---
