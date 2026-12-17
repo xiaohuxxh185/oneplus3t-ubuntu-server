@@ -366,26 +366,44 @@ for dtb in "${dtbs[@]}"; do
   DECOMP=$((KERNEL_SIZE + INITRD_SIZE + $(stat -c%s "$dtb")))
   [ "$DECOMP" -le "$GATE_DECOMPRESSED_MAX" ] || {
     echo "ERROR: decompressed sum $DECOMP exceeds 50MiB gate for $name" >&2; exit 1; }
-  python3 scripts/mkbootimg.py \
-    --kernel "$WORK/Image.gz-dtb" \
-    --ramdisk "$INITRD" \
-    --base "$BOOT_BASE" \
-    --pagesize "$BOOT_PAGESIZE" \
-    --kernel_offset "$BOOT_KERNEL_OFFSET" \
-    --ramdisk_offset "$BOOT_RAMDISK_OFFSET" \
-    --tags_offset "$BOOT_TAGS_OFFSET" \
-    --header_version "$BOOT_HEADER_VERSION" \
-    --cmdline "$KERNEL_CMDLINE" \
-    --output "$OUT/boot-$name.img"
-  dd if="$WORK/lk2nd-msm8996.img" of="$OUT/combined-boot-$name.img" \
-     bs="${LK2ND_OFFSET_KIB}k" conv=sync status=none
-  cat "$OUT/boot-$name.img" >> "$OUT/combined-boot-$name.img"
-  magic="$(dd if="$OUT/combined-boot-$name.img" bs=1 skip=$((LK2ND_OFFSET_KIB*1024)) count=8 status=none)"
-  [ "$magic" = "ANDROID!" ] || { echo "combined image magic check failed for $name" >&2; exit 1; }
-  COMBINED_SIZE="$(stat -c%s "$OUT/combined-boot-$name.img")"
-  echo "combined-boot-$name.img: $COMBINED_SIZE bytes (gate $GATE_COMBINED_MAX)"
-  [ "$COMBINED_SIZE" -le "$GATE_COMBINED_MAX" ] || {
-    echo "ERROR: combined boot exceeds 60MiB gate for $name" >&2; exit 1; }
+  # A/B offset variants: primary uses offsets proven in shipped
+  # LOS/Droidian/pmOS artifacts; -alt-offset keeps the LOS 22.2
+  # BoardConfig text values as fallback. Flash primary first.
+  for variant in "primary:$BOOT_RAMDISK_OFFSET:$BOOT_TAGS_OFFSET:" \
+                 "alt:$BOOT_RAMDISK_OFFSET_ALT:$BOOT_TAGS_OFFSET_ALT:-alt-offset"; do
+    IFS=: read -r vname vramdisk vtags vsuffix <<<"$variant"
+    python3 scripts/mkbootimg.py \
+      --kernel "$WORK/Image.gz-dtb" \
+      --ramdisk "$INITRD" \
+      --base "$BOOT_BASE" \
+      --pagesize "$BOOT_PAGESIZE" \
+      --kernel_offset "$BOOT_KERNEL_OFFSET" \
+      --ramdisk_offset "$vramdisk" \
+      --tags_offset "$vtags" \
+      --header_version "$BOOT_HEADER_VERSION" \
+      --cmdline "$KERNEL_CMDLINE" \
+      --output "$OUT/boot-$name$vsuffix.img"
+    dd if="$WORK/lk2nd-msm8996.img" of="$OUT/combined-boot-$name$vsuffix.img" \
+       bs="${LK2ND_OFFSET_KIB}k" conv=sync status=none
+    cat "$OUT/boot-$name$vsuffix.img" >> "$OUT/combined-boot-$name$vsuffix.img"
+    magic="$(dd if="$OUT/combined-boot-$name$vsuffix.img" bs=1 skip=$((LK2ND_OFFSET_KIB*1024)) count=8 status=none)"
+    [ "$magic" = "ANDROID!" ] || { echo "combined image magic check failed for $name$vsuffix" >&2; exit 1; }
+    # Header readback: ramdisk_addr/tags_addr must equal base+offset.
+    python3 - "$OUT/boot-$name$vsuffix.img" "$BOOT_BASE" "$vramdisk" "$vtags" <<'PYEOF'
+import struct, sys
+path, base, ramdisk_off, tags_off = sys.argv[1], int(sys.argv[2], 0), int(sys.argv[3], 0), int(sys.argv[4], 0)
+with open(path, 'rb') as f:
+    hdr = f.read(64)
+assert hdr[:8] == b'ANDROID!', 'bad boot magic'
+ramdisk_addr, tags_addr = struct.unpack('<I', hdr[20:24])[0], struct.unpack('<I', hdr[32:36])[0]
+assert ramdisk_addr == base + ramdisk_off, f'ramdisk_addr {ramdisk_addr:#x} != {base + ramdisk_off:#x}'
+assert tags_addr == base + tags_off, f'tags_addr {tags_addr:#x} != {base + tags_off:#x}'
+PYEOF
+    COMBINED_SIZE="$(stat -c%s "$OUT/combined-boot-$name$vsuffix.img")"
+    echo "combined-boot-$name$vsuffix.img ($vname offsets): $COMBINED_SIZE bytes (gate $GATE_COMBINED_MAX)"
+    [ "$COMBINED_SIZE" -le "$GATE_COMBINED_MAX" ] || {
+      echo "ERROR: combined boot exceeds 60MiB gate for $name$vsuffix" >&2; exit 1; }
+  done
 done
 
 # --- 8. ext4 rootfs image (single fs on userdata, block 4096) ---

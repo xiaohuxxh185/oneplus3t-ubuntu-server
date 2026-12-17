@@ -61,9 +61,12 @@ fastboot flash boot combined-boot-<panel>-display-off.img
 fastboot reboot
 ```
 
-boot 参数（已烘焙，LOS 22.2 BoardConfig 旁证）：base 0x80000000、
-pagesize 4096、kernel offset 0x8000、ramdisk offset 0x02200000、
-tags offset 0x02000000、header v0；lk2nd 占前 512KiB。
+boot 参数（已烘焙，2026-12-17 与 LOS 官方/Droidian/pmOS 成品
+交叉对比）：base 0x80000000、pagesize 4096、kernel offset 0x8000、
+header v0；lk2nd 占前 512KiB。ramdisk/tags offset 出 A/B 双变体：
+默认镜像 ramdisk 0x01000000 / tags 0x100（全部实证成品一致，
+先刷这个）；`-alt-offset` 后缀镜像为 LOS 22.2 BoardConfig 文本值
+0x02200000 / 0x02000000（无成品实证），默认版首启无输出再换它。
 cmdline 含 `root=PARTLABEL=userdata pcie_aspm=off pci=nomsi
 usbcore.autosuspend=-1 apparmor=1 security=apparmor`。
 

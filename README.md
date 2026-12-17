@@ -40,8 +40,9 @@ apt 源清华 TUNA ubuntu-ports 四 pocket、官方内核包 pin 死。
 ## 设计要点
 
 - lk2nd 占 boot 分区前 512KiB，主线 boot image 在 512KiB 偏移
-  （combined-boot 镜像已合并）。boot 参数经 LOS 22.2 BoardConfig 旁证：
-  base 0x80000000、pagesize 4096、ramdisk offset 0x02200000。
+  （combined-boot 镜像已合并）。boot offset 与 LOS 官方/Droidian/pmOS
+  成品交叉对比后出 A/B 双变体：默认 ramdisk 0x01000000 / tags 0x100
+  （实证值，先刷），`-alt-offset` 为 BoardConfig 文本值回退。
 - WiFi 需 cmdline `pcie_aspm=off pci=nomsi`（已烘焙）。
 - rootfs 单 ext4（block 4096，匹配 4Kn UFS）直接占 userdata，首启扩容。
 - 首启救援：USB gadget 双配置（RNDIS+NCM）+ ACM 串口，

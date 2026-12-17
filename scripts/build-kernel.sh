@@ -78,6 +78,11 @@ while IFS= read -r line; do
       if [ "$sym" = "CONFIG_LOCALVERSION" ]; then
         grep -qx 'CONFIG_LOCALVERSION="-msm8996"' .config \
           || { echo "::error::MISSING/WRONG: CONFIG_LOCALVERSION" >&2; fail=1; }
+      elif [ "$sym" = "CONFIG_LSM" ]; then
+        # String symbol: exact list, and apparmor must be named or
+        # AppArmor stays inactive despite SECURITY_APPARMOR=y.
+        grep -qx 'CONFIG_LSM="lockdown,yama,loadpin,safesetid,integrity,apparmor,bpf"' .config \
+          || { echo "::error::MISSING/WRONG: CONFIG_LSM must include apparmor" >&2; fail=1; }
       elif ! grep -qE "^${sym}=(y|m)$" .config; then
         echo "::error::MISSING required config: $sym (wanted $line)" >&2; fail=1
       fi
