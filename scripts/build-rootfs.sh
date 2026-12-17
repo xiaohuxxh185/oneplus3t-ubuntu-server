@@ -225,11 +225,25 @@ INITRD="$ROOTFS/boot/initrd.img-$KREL"
 [ -f "$INITRD" ] || { echo "initramfs not generated" >&2; exit 1; }
 chroot "$ROOTFS" lsinitramfs "/boot/initrd.img-$KREL" \
   > "$OUT/initramfs-contents.txt"
-# USB rescue must be inside: premount script, busybox, gadget modules.
-for needle in "scripts/init-premount/op3t-usb-rescue" "bin/busybox" \
-              "usb_f_rndis" "usb_f_ncm" "libcomposite"; do
+# USB rescue must be usable: premount script + busybox inside initramfs,
+# gadget drivers either built-in (=y in kernel config, no .ko exists for
+# manual_add_modules/lsinitramfs to see) or present as modules.
+for needle in "scripts/init-premount/op3t-usb-rescue" "bin/busybox"; do
   grep -q "$needle" "$OUT/initramfs-contents.txt" \
     || { echo "ERROR: initramfs missing $needle (USB rescue)" >&2; exit 1; }
+done
+for pair in "usb_f_rndis:CONFIG_USB_F_RNDIS" "usb_f_ncm:CONFIG_USB_F_NCM" \
+            "usb_f_acm:CONFIG_USB_F_ACM" "libcomposite:CONFIG_USB_LIBCOMPOSITE" \
+            "configfs:CONFIG_CONFIGFS_FS"; do
+  mod="${pair%%:*}"; sym="${pair##*:}"
+  if grep -qx "$sym=y" "$KDIR/config" 2>/dev/null; then
+    echo "USB rescue driver $mod built-in ($sym=y)"
+  elif grep -q "$mod" "$OUT/initramfs-contents.txt"; then
+    echo "USB rescue driver $mod present as initramfs module"
+  else
+    echo "ERROR: USB rescue driver $mod neither built-in ($sym=y) nor in initramfs" >&2
+    exit 1
+  fi
 done
 INITRD_SIZE="$(stat -c%s "$INITRD")"
 echo "initramfs: $INITRD_SIZE bytes (gate $GATE_INITRAMFS_MAX)"
