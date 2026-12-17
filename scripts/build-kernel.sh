@@ -3,6 +3,7 @@
 # Output: out/kernel/{Image.gz,*.dtb,modules.tar.zst,config,
 #         kernel-release.txt,kernel-commit.txt,build-manifest.json,sha256sums}
 set -euo pipefail
+trap 'echo "::error::build-kernel failed at line $LINENO: $BASH_COMMAND"' ERR
 cd "$(dirname "$0")/.."
 REPO="$PWD"
 # shellcheck disable=SC1091
@@ -71,16 +72,16 @@ while IFS= read -r line; do
       sym="${line%%=*}"
       if [ "$sym" = "CONFIG_LOCALVERSION" ]; then
         grep -qx 'CONFIG_LOCALVERSION="-msm8996"' .config \
-          || { echo "MISSING/WRONG: CONFIG_LOCALVERSION" >&2; fail=1; }
+          || { echo "::error::MISSING/WRONG: CONFIG_LOCALVERSION" >&2; fail=1; }
       elif ! grep -qE "^${sym}=(y|m)$" .config; then
-        echo "MISSING required config: $sym (wanted $line)" >&2; fail=1
+        echo "::error::MISSING required config: $sym (wanted $line)" >&2; fail=1
       fi
       ;;
   esac
 done < "$REPO/config/kernel-fragment.config"
 grep -qx '# CONFIG_LOCALVERSION_AUTO is not set' .config \
-  || { echo "CONFIG_LOCALVERSION_AUTO must be off" >&2; fail=1; }
-[ "$fail" -eq 0 ] || { echo "config verification failed" >&2; exit 1; }
+  || { echo "::error::CONFIG_LOCALVERSION_AUTO must be off" >&2; fail=1; }
+[ "$fail" -eq 0 ] || { echo "::error::config verification failed" >&2; exit 1; }
 echo "config fragment: all symbols landed"
 
 # --- build (native arm64 runner; ccache if available) ---
