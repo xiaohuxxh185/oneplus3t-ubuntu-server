@@ -58,6 +58,10 @@ mount -t sysfs sys "$ROOTFS/sys"
 mount --bind /dev "$ROOTFS/dev"
 cleanup() { umount "$ROOTFS/dev" "$ROOTFS/sys" "$ROOTFS/proc" 2>/dev/null || true; }
 trap cleanup EXIT
+# mmdebstrap leaves /etc/resolv.conf as a dangling symlink to the
+# systemd-resolved stub; remove it before copying host DNS for chroot.
+# Final image symlink is restored in section 5.
+rm -f "$ROOTFS/etc/resolv.conf"
 cp /etc/resolv.conf "$ROOTFS/etc/resolv.conf"
 
 install -d -m 0755 "$ROOTFS/usr/share/keyrings"
