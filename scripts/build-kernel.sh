@@ -141,22 +141,24 @@ cp "${dtbs[@]}" "$OUT/"
 cp .config "$OUT/config"
 
 # Display-off default DTBs + display-retained fallback DTBs.
-# Default: mdp/mdss/dsi/phy disabled (headless, GPU render node only).
+# Default: mdp/mdss/dsi/panel disabled (headless, GPU render node only).
 # Fallback: original DTB (display path retained) if renderD128 missing.
-if command -v fdtput >/dev/null 2>&1 && command -v fdtdump >/dev/null 2>&1; then
-  for dtb in "$OUT"/*oneplus3t*.dtb; do
-    case "$dtb" in *-display-off.dtb|*-display-on.dtb) continue ;; esac
-    base="$(basename "$dtb" .dtb)"
-    cp "$dtb" "$OUT/$base-display-on.dtb"
-    cp "$dtb" "$OUT/$base-display-off.dtb"
-    # Disable display nodes by compatible search in the dumped tree.
-    fdtdump "$dtb" > "$WORK/dump.dts" 2>/dev/null || true
-    python3 - "$WORK/dump.dts" > "$WORK/display-nodes.txt" <<'PYEOF' || true
+# Hard assertions: display-off must differ from display-on and every
+# targeted node must read back status=disabled, else the build fails.
+command -v fdtput >/dev/null 2>&1 && command -v fdtdump >/dev/null 2>&1 && command -v fdtget >/dev/null 2>&1 || {
+  echo "ERROR: fdtput/fdtdump/fdtget required for display-off DTBs" >&2; exit 1; }
+for dtb in "$OUT"/*oneplus3t*.dtb; do
+  case "$dtb" in *-display-off.dtb|*-display-on.dtb) continue ;; esac
+  base="$(basename "$dtb" .dtb)"
+  cp "$dtb" "$OUT/$base-display-on.dtb"
+  cp "$dtb" "$OUT/$base-display-off.dtb"
+  fdtdump "$dtb" > "$WORK/dump.dts"
+  python3 - "$WORK/dump.dts" > "$WORK/display-nodes.txt" <<'PYEOF'
 import re, sys
 text = open(sys.argv[1], errors="ignore").read()
-# Track node paths by brace depth; report nodes whose compatible
-# matches display blocks.
-path, depth_paths = [], {}
+# fdtdump root line is "/ {" which the node regex does not capture,
+# so the stack holds real path components only (soc/...).
+path = []
 compat_re = re.compile(r'compatible\s*=\s*"([^"]+)"')
 node_re = re.compile(r'^\s*([A-Za-z0-9_@,.\-]+)\s*\{')
 for line in text.splitlines():
@@ -165,22 +167,28 @@ for line in text.splitlines():
         path.append(m.group(1))
     cm = compat_re.search(line)
     if cm and path:
-        c = cm.group(1)
-        if any(k in c for k in ("mdss", "mdp", "dsi")) and "gpu" not in c:
-            print("/" + "/".join(path[1:]) if len(path) > 1 else "/")
-    if "}" in line and path:
+        c = cm.group(1).lower()
+        if any(k in c for k in ("mdss", "mdp", "dsi", "panel", "s6e3fa")) and "gpu" not in c:
+            print("/" + "/".join(path))
+    if line.strip() == "};" and path:
         path.pop()
 PYEOF
-    while IFS= read -r node; do
-      [ -n "$node" ] || continue
-      fdtput -t s "$OUT/$base-display-off.dtb" "$node" status disabled 2>/dev/null \
-        && echo "display-off: $base $node disabled" || true
-    done < "$WORK/display-nodes.txt"
-    rm -f "$dtb"
-  done
-else
-  echo "WARN: fdtput/fdtdump missing; shipping DTBs without display variants" >&2
-fi
+  [ -s "$WORK/display-nodes.txt" ] || {
+    echo "ERROR: no display nodes found in $base" >&2; exit 1; }
+  while IFS= read -r node; do
+    [ -n "$node" ] || continue
+    fdtput -t s "$OUT/$base-display-off.dtb" "$node" status disabled
+    got="$(fdtget -t s "$OUT/$base-display-off.dtb" "$node" status)"
+    [ "$got" = "disabled" ] || {
+      echo "ERROR: $base $node status=$got, expected disabled" >&2; exit 1; }
+    echo "display-off: $base $node disabled"
+  done < "$WORK/display-nodes.txt"
+  on_hash="$(sha256sum "$OUT/$base-display-on.dtb" | cut -d' ' -f1)"
+  off_hash="$(sha256sum "$OUT/$base-display-off.dtb" | cut -d' ' -f1)"
+  [ "$on_hash" != "$off_hash" ] || {
+    echo "ERROR: $base display-off identical to display-on" >&2; exit 1; }
+  rm -f "$dtb"
+done
 ls -lh "$OUT"/*.dtb
 
 rm -rf "$WORK/modroot"
