@@ -40,7 +40,10 @@ echo "build id: $BUILD_ID"
 
 # --- 1. mmdebstrap base system (build-time official ports, all pockets) ---
 rm -rf "$ROOTFS"
-PKGS="systemd,systemd-sysv,systemd-resolved,systemd-timesyncd,systemd-zram-generator,udev,dbus,openssh-server,network-manager,wpasupplicant,wireless-regdb,iw,iproute2,iputils-ping,curl,ca-certificates,gnupg,sudo,locales,tzdata,kmod,initramfs-tools,e2fsprogs,nftables,iptables,apparmor,fake-hwclock,unattended-upgrades,python3,mtools,zstd,linux-firmware-qualcomm-wireless,linux-firmware-qualcomm-graphics,libgl1-mesa-dri,libegl-mesa0,libegl1,libgles2,libgbm1,mesa-utils,ffmpeg,v4l-utils,gstreamer1.0-tools,gstreamer1.0-plugins-good,qrtr-tools,libqrtr1,rmtfs,tqftpserv,protection-domain-mapper,pciutils,usbutils"
+# NOTE: --variant=minbase installs only Priority:required packages;
+# apt is Priority:important and is NOT pulled in by the packages below,
+# so it must be named explicitly or the chroot apt-get step fails (127).
+PKGS="apt,apt-utils,systemd,systemd-sysv,systemd-resolved,systemd-timesyncd,systemd-zram-generator,udev,dbus,openssh-server,network-manager,wpasupplicant,wireless-regdb,iw,iproute2,iputils-ping,curl,ca-certificates,gnupg,sudo,locales,tzdata,kmod,initramfs-tools,e2fsprogs,nftables,iptables,apparmor,fake-hwclock,unattended-upgrades,python3,mtools,zstd,linux-firmware-qualcomm-wireless,linux-firmware-qualcomm-graphics,libgl1-mesa-dri,libegl-mesa0,libegl1,libgles2,libgbm1,mesa-utils,ffmpeg,v4l-utils,gstreamer1.0-tools,gstreamer1.0-plugins-good,qrtr-tools,libqrtr1,rmtfs,tqftpserv,protection-domain-mapper,pciutils,usbutils"
 mmdebstrap \
   --architectures=arm64 \
   --variant=minbase \
@@ -72,6 +75,8 @@ curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/noble.tailscale-keyring.list
 
 chroot "$ROOTFS" /bin/bash -euo pipefail <<'CHROOT'
 export DEBIAN_FRONTEND=noninteractive
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+command -v apt-get >/dev/null || { echo "ERROR: apt-get missing in rootfs" >&2; ls /usr/bin/apt* >&2 || true; exit 1; }
 apt-get update
 apt-get install -y --no-install-recommends docker.io docker-compose-v2 tailscale
 apt-get clean
