@@ -1,0 +1,59 @@
+name: build-rootfs
+# Downloads the kernel-op3t artifact from the latest successful
+# build-kernel run on this branch (or a specific run id via input).
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_run_id:
+        description: "build-kernel run id (empty = latest successful)"
+        required: false
+        default: ""
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  rootfs:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # Public key only. Set repo variable SSH_PUBLIC_KEY; never a password.
+      SSH_PUBLIC_KEY: ${{ vars.SSH_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mmdebstrap mkbootimg e2fsprogs zstd curl ca-certificates
+      - name: Download kernel artifact
+        run: |
+          set -euo pipefail
+          run_id="${{ inputs.kernel_run_id }}"
+          if [ -z "$run_id" ]; then
+            run_id="$(gh run list --workflow build-kernel.yml --branch "${GITHUB_REF_NAME}" \
+              --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
+          fi
+          [ -n "$run_id" ] && [ "$run_id" != "null" ] || {
+            echo "no successful build-kernel run found; run build-kernel first" >&2; exit 1; }
+          echo "kernel run: $run_id"
+          mkdir -p out/kernel
+          gh run download "$run_id" --name kernel-op3t --dir out/kernel
+          ls -lh out/kernel
+      - name: Build rootfs + boot images
+        run: sudo --preserve-env=SSH_PUBLIC_KEY bash scripts/build-rootfs.sh
+      - name: Upload image artifact (split parts)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: image-op3t
+          path: out/image/
+          retention-days: 14
+          if-no-files-found: error
+      - name: Publish release (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          files: out/image/*
+          fail_on_unmatched_files: true
