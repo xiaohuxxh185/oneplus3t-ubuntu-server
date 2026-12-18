@@ -366,11 +366,14 @@ if [ -n "$LK2ND_SHA256" ]; then
 else
   echo "WARN: LK2ND_SHA256 not pinned; actual: $(sha256sum "$WORK/lk2nd-msm8996.img" | cut -d' ' -f1)" >&2
 fi
-# First-flash safety: system idle depth capped at retention (1), not
-# power collapse (2, no RPM/MPM wakeup handshake in mainline).
+# cmdline must keep PCIe WiFi params and must NOT re-add the cpuidle
+# depth parameter (2026-12-18 device reboot loop with original line).
 case "$KERNEL_CMDLINE" in
-  *"cpuidle_msm8996.msm8996_system_depth=1"*) ;;
-  *) echo "ERROR: cmdline missing cpuidle_msm8996.msm8996_system_depth=1" >&2; exit 1 ;;
+  *"pcie_aspm=off pci=nomsi"*) ;;
+  *) echo "ERROR: cmdline missing pcie_aspm=off pci=nomsi" >&2; exit 1 ;;
+esac
+case "$KERNEL_CMDLINE" in
+  *cpuidle_msm8996*) echo "ERROR: cpuidle cmdline param re-added" >&2; exit 1 ;;
 esac
 KERNEL_SIZE="$(stat -c%s "$KDIR/Image.gz")"
 for dtb in "${dtbs[@]}"; do
