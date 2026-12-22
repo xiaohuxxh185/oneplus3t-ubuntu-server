@@ -15,7 +15,8 @@ for msg in mb:
     open(f"/tmp/patches/{int(m.group(1)):02d}.patch",'w').write(f"Subject: {subj}\n\n{body}")
 PY
 cd kernel
-for p in /tmp/patches/*.patch; do echo "apply $p"; git apply "$p" || echo "FAIL $p"; done
+for p in /tmp/patches/*.patch; do echo "apply $p"; git apply "$p" || { echo "FAIL $p"; exit 1; }; done
+ls drivers/net/ipa/data/ | grep 2.6
 make ARCH=arm64 defconfig
 scripts/config --enable QCOM_IPA
 make ARCH=arm64 olddefconfig
