@@ -1,0 +1,249 @@
+Subject: [PATCH v3 05/16] dmaengine: qcom: bam_dma: add a polling API for
+ completed descriptors
+
+Refactor the interrupt handling into bam_chan_process_done(), which
+retires the descriptors a channel's hardware has finished with, and
+export it to clients as bam_dma_poll(): some BAM instances never raise
+their completion interrupt (the IPA BAM on some Qualcomm SoCs is one),
+so clients can poll periodically to process finished descriptors and
+complete their cookies.
+
+Signed-off-by: Nickolay Goppen <setotau@mainlining.org>
+---
+ drivers/dma/qcom/bam_dma.c       | 180 +++++++++++++++++++++++++++------------
+ include/linux/dma/qcom_bam_dma.h |   4 +
+ 2 files changed, 131 insertions(+), 53 deletions(-)
+
+diff --git a/drivers/dma/qcom/bam_dma.c b/drivers/dma/qcom/bam_dma.c
+index 851b8ea7a6d6..d0314cf22f93 100644
+--- a/drivers/dma/qcom/bam_dma.c
++++ b/drivers/dma/qcom/bam_dma.c
+@@ -951,75 +951,149 @@ static void bam_update_rx_result(struct bam_chan *bchan,
+ }
+ 
+ /**
+- * process_channel_irqs - processes the channel interrupts
+- * @bdev: bam controller
+- *
+- * This function processes the channel interrupts
++ * bam_chan_process_done_locked - retire descriptors the hardware has finished with
++ * @bchan: BAM channel to process
+  *
++ * The channel lock must be held, and register access requires the BAM
++ * clock to be enabled (runtime PM).
+  */
+-static u32 process_channel_irqs(struct bam_device *bdev)
++static void bam_chan_process_done_locked(struct bam_chan *bchan)
+ {
+-	u32 i, srcs, pipe_stts, offset, avail;
++	struct bam_device *bdev = bchan->bdev;
++	u32 pipe_stts, offset, avail;
+ 	struct bam_async_desc *async_desc, *tmp;
++	u32 i = bchan->id;
+ 
+-	srcs = readl_relaxed(bam_addr(bdev, 0, BAM_IRQ_SRCS_EE));
++	/* clear pipe irq */
++	pipe_stts = readl_relaxed(bam_addr(bdev, i, BAM_P_IRQ_STTS));
+ 
+-	/* return early if no pipe/channel interrupts are present */
+-	if (!(srcs & P_IRQ))
+-		return srcs;
++	writel_relaxed(pipe_stts, bam_addr(bdev, i, BAM_P_IRQ_CLR));
+ 
+-	for (i = 0; i < bdev->num_channels; i++) {
+-		struct bam_chan *bchan = &bdev->channels[i];
++	if (!bchan->initialized)
++		return;
+ 
+-		if (!(srcs & BIT(i)))
+-			continue;
++	offset = readl_relaxed(bam_addr(bdev, i, BAM_P_SW_OFSTS)) &
++			       P_SW_OFSTS_MASK;
++	offset /= sizeof(struct bam_desc_hw);
+ 
+-		/* clear pipe irq */
+-		pipe_stts = readl_relaxed(bam_addr(bdev, i, BAM_P_IRQ_STTS));
++	/* Number of bytes available to read */
++	avail = CIRC_CNT(offset, bchan->head, MAX_DESCRIPTORS + 1);
+ 
+-		writel_relaxed(pipe_stts, bam_addr(bdev, i, BAM_P_IRQ_CLR));
++	if (offset < bchan->head)
++		avail--;
+ 
+-		guard(spinlock_irqsave)(&bchan->vc.lock);
++	list_for_each_entry_safe(async_desc, tmp,
++				 &bchan->desc_list, desc_node) {
++		/* Not enough data to read */
++		if (avail < async_desc->xfer_len)
++			break;
+ 
+-		offset = readl_relaxed(bam_addr(bdev, i, BAM_P_SW_OFSTS)) &
+-				       P_SW_OFSTS_MASK;
+-		offset /= sizeof(struct bam_desc_hw);
++		bam_update_rx_result(bchan, async_desc);
+ 
+-		/* Number of bytes available to read */
+-		avail = CIRC_CNT(offset, bchan->head, MAX_DESCRIPTORS + 1);
++		/* manage FIFO */
++		bchan->head += async_desc->xfer_len;
++		bchan->head %= MAX_DESCRIPTORS;
+ 
+-		if (offset < bchan->head)
+-			avail--;
++		async_desc->num_desc -= async_desc->xfer_len;
++		async_desc->curr_desc += async_desc->xfer_len;
++		avail -= async_desc->xfer_len;
+ 
+-		list_for_each_entry_safe(async_desc, tmp,
+-					 &bchan->desc_list, desc_node) {
+-			/* Not enough data to read */
+-			if (avail < async_desc->xfer_len)
+-				break;
+-
+-			bam_update_rx_result(bchan, async_desc);
+-
+-			/* manage FIFO */
+-			bchan->head += async_desc->xfer_len;
+-			bchan->head %= MAX_DESCRIPTORS;
+-
+-			async_desc->num_desc -= async_desc->xfer_len;
+-			async_desc->curr_desc += async_desc->xfer_len;
+-			avail -= async_desc->xfer_len;
+-
+-			/*
+-			 * if complete, process cookie. Otherwise
+-			 * push back to front of desc_issued so that
+-			 * it gets restarted by the tasklet
+-			 */
+-			if (!async_desc->num_desc) {
+-				vchan_cookie_complete(&async_desc->vd);
+-			} else {
+-				list_add(&async_desc->vd.node,
+-					 &bchan->vc.desc_issued);
+-			}
+-			list_del(&async_desc->desc_node);
++		/*
++		 * if complete, process cookie. Otherwise
++		 * push back to front of desc_issued so that
++		 * it gets restarted by the tasklet
++		 */
++		if (!async_desc->num_desc) {
++			vchan_cookie_complete(&async_desc->vd);
++		} else {
++			list_add(&async_desc->vd.node,
++				 &bchan->vc.desc_issued);
+ 		}
++		list_del(&async_desc->desc_node);
++	}
++}
++
++/**
++ * bam_chan_process_done - retire descriptors the hardware has finished with
++ * @bchan: BAM channel to process
++ */
++static void bam_chan_process_done(struct bam_chan *bchan)
++{
++	guard(spinlock_irqsave)(&bchan->vc.lock);
++
++	bam_chan_process_done_locked(bchan);
++}
++
++/**
++ * bam_dma_poll() - retire completed descriptors without an interrupt
++ * @chan: BAM DMA channel
++ *
++ * Some BAM instances never raise their completion interrupt (the IPA BAM
++ * on some Qualcomm SoCs is one).  Clients can call this periodically to
++ * process finished descriptors and complete their cookies.
++ */
++void bam_dma_poll(struct dma_chan *chan)
++{
++	struct bam_chan *bchan = to_bam_chan(chan);
++	struct bam_device *bdev = bchan->bdev;
++	unsigned long flags;
++	bool work;
++	int ret;
++
++	spin_lock_irqsave(&bchan->vc.lock, flags);
++
++	/*
++	 * Don't wake the device for a channel with neither descriptors in
++	 * flight nor transfers queued.
++	 */
++	work = bchan->initialized &&
++	       (!list_empty(&bchan->desc_list) ||
++		!list_empty(&bchan->vc.desc_issued));
++
++	spin_unlock_irqrestore(&bchan->vc.lock, flags);
++
++	if (!work)
++		return;
++
++	/* Register access requires the BAM clock, held via runtime PM */
++	ret = pm_runtime_resume_and_get(bdev->dev);
++	if (ret < 0)
++		return;
++
++	spin_lock_irqsave(&bchan->vc.lock, flags);
++
++	bam_chan_process_done_locked(bchan);
++
++	/*
++	 * Descriptors split across FIFO batches, and transfers queued
++	 * while the channel was busy, are started by the tasklet; on a
++	 * channel without completion interrupts nothing else schedules
++	 * it.
++	 */
++	work = !list_empty(&bchan->vc.desc_issued);
++
++	spin_unlock_irqrestore(&bchan->vc.lock, flags);
++
++	if (work)
++		tasklet_schedule(&bdev->task);
++
++	pm_runtime_put_autosuspend(bdev->dev);
++}
++EXPORT_SYMBOL_GPL(bam_dma_poll);
++
++static u32 process_channel_irqs(struct bam_device *bdev)
++{
++	u32 i, srcs;
++
++	srcs = readl_relaxed(bam_addr(bdev, 0, BAM_IRQ_SRCS_EE));
++
++	/* return early if no pipe/channel interrupts are present */
++	if (!(srcs & P_IRQ))
++		return srcs;
++
++	for (i = 0; i < bdev->num_channels; i++) {
++		if (srcs & BIT(i))
++			bam_chan_process_done(&bdev->channels[i]);
+ 	}
+ 
+ 	return srcs;
+diff --git a/include/linux/dma/qcom_bam_dma.h b/include/linux/dma/qcom_bam_dma.h
+index e07fdece9258..445f2899c5b7 100644
+--- a/include/linux/dma/qcom_bam_dma.h
++++ b/include/linux/dma/qcom_bam_dma.h
+@@ -37,6 +37,8 @@ struct bam_dma_config {
+ };
+ 
+ #if IS_ENABLED(CONFIG_QCOM_BAM_DMA)
++void bam_dma_poll(struct dma_chan *chan);
++
+ int bam_dma_set_config(struct dma_device *dma_dev,
+ 		       const struct bam_dma_config *config);
+ #else
+@@ -44,6 +46,8 @@ int bam_dma_set_config(struct dma_device *dma_dev,
+  * The engine is not built: provide stubs so that clients treating BAM
+  * as an optional transport still compile and link.
+  */
++static inline void bam_dma_poll(struct dma_chan *chan) { }
++
+ static inline int bam_dma_set_config(struct dma_device *dma_dev,
+ 				     const struct bam_dma_config *config)
+ {
+
+-- 
+2.56.1
+
