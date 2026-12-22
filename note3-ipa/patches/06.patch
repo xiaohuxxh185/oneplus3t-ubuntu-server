@@ -1,0 +1,61 @@
+Subject: [PATCH v3 06/16] dmaengine: qcom: bam_dma: implement
+ device_synchronize
+
+The dmaengine core documents that dmaengine_terminate_sync()
+guarantees that all of a channel's completion callbacks have finished
+running when it returns.  virt-dma runs those callbacks in a
+per-channel tasklet, and bam_dma neither drains the tasklet on
+termination nor implements device_synchronize, so the guarantee is
+silently void for BAM: a client that frees memory referenced by its
+callbacks after terminating can be raced by a still-running tasklet.
+
+Wire vchan_synchronize() up as the driver's device_synchronize
+callback, which kills the channel's tasklet (and frees its terminated
+cyclic descriptor).  Clients that terminate a channel before
+releasing it now get the documented behavior: no completion callback
+can run after dmaengine_terminate_sync() returns.
+
+The IPA BAM DMA transport relies on this guarantee when it frees its
+transaction pools after terminating a channel.
+
+Signed-off-by: Nickolay Goppen <setotau@mainlining.org>
+---
+ drivers/dma/qcom/bam_dma.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/drivers/dma/qcom/bam_dma.c b/drivers/dma/qcom/bam_dma.c
+index d0314cf22f93..c4d4f7b025c0 100644
+--- a/drivers/dma/qcom/bam_dma.c
++++ b/drivers/dma/qcom/bam_dma.c
+@@ -1189,6 +1189,19 @@ static enum dma_status bam_tx_status(struct dma_chan *chan, dma_cookie_t cookie,
+ 	return ret;
+ }
+ 
++/*
++ * The dmaengine core guarantees that dmaengine_terminate_sync() does not
++ * return until the channel's completion callbacks have finished running.
++ * virt-dma runs those callbacks in the channel's tasklet, so synchronize
++ * it here.
++ */
++static void bam_dma_synchronize(struct dma_chan *chan)
++{
++	struct bam_chan *bchan = to_bam_chan(chan);
++
++	vchan_synchronize(&bchan->vc);
++}
++
+ /**
+  * bam_apply_new_config
+  * @bchan: bam dma channel
+@@ -1558,6 +1571,7 @@ static int bam_dma_probe(struct platform_device *pdev)
+ 	bdev->common.device_terminate_all = bam_dma_terminate_all;
+ 	bdev->common.device_issue_pending = bam_issue_pending;
+ 	bdev->common.device_tx_status = bam_tx_status;
++	bdev->common.device_synchronize = bam_dma_synchronize;
+ 	bdev->common.dev = bdev->dev;
+ 
+ 	ret = dma_async_device_register(&bdev->common);
+
+-- 
+2.56.1
+
